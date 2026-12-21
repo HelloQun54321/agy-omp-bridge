@@ -10,135 +10,230 @@
   </head>
   <body>
     <div id="app" class="shell">
+      <!-- Single-row compact studio header -->
       <header class="topbar">
-        <div class="brand">
-          <span class="brand-dot">π</span>
-          <div>
-            <div class="brand-title">OMP Bridge</div>
-            <div class="brand-sub" id="bin-meta">正在连接…</div>
+        <div class="top-left">
+          <div class="brand" id="brand-box" title="OMP Bridge">
+            <span class="brand-mark">π</span>
+            <span class="brand-name">OMP Bridge</span>
+            <span class="ver-pill" id="bin-meta">连接中…</span>
           </div>
+          <nav class="seg" role="tablist" aria-label="视图切换">
+            <button class="seg-btn active" data-tab="runs" type="button">会话流</button>
+            <button class="seg-btn" data-tab="settings" type="button">设置</button>
+          </nav>
         </div>
-        <div class="top-pills">
-          <span class="pill" id="pool-pill" title="并发池占用 / 上限">池 0/4</span>
-          <button class="btn ghost" id="btn-refresh" type="button">刷新</button>
+
+        <div class="top-right">
+          <div class="quota-inline" id="quota-inline" title="OpenCode Go 额度">
+            <span class="muted-xs">额度加载中…</span>
+          </div>
+          <span class="pool-badge" id="pool-pill" title="全局共享并发池（正在运行 / 上限）">0/4</span>
+          <button class="icon-btn" id="btn-refresh" type="button" title="刷新状态与额度" aria-label="刷新">
+            <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M13.5 8a5.5 5.5 0 1 1-1.35-3.6M13.5 2.8v2.7h-2.7"/>
+            </svg>
+          </button>
         </div>
       </header>
 
-      <section class="quota-strip" id="quota-strip">
-        <div class="quota-head">
-          <span class="quota-label">OpenCode Go 额度</span>
-          <span class="quota-source" id="quota-source"></span>
-        </div>
-        <div class="quota-bars" id="quota-bars">
-          <div class="muted">正在加载额度…</div>
-        </div>
-      </section>
-
-      <nav class="tabs" role="tablist">
-        <button class="tab active" data-tab="runs" type="button">运行与直发</button>
-        <button class="tab" data-tab="settings" type="button">模型与设置</button>
-      </nav>
-
-      <main class="content">
-        <!-- Runs & Direct 0-AGY-Token Prompt -->
+      <main class="main">
+        <!-- Pane 1: Master-detail runs stream + bottom composer -->
         <section class="pane active" id="pane-runs">
-          <div class="card composer-card">
-            <div class="composer-row">
-              <select id="direct-model" class="select" title="选择模型"></select>
-              <select id="direct-thinking" class="select small" title="思考深度">
-                <option value="off">off</option>
-                <option value="minimal">minimal</option>
-                <option value="low">low</option>
-                <option value="medium">medium</option>
-                <option value="high" selected>high</option>
-                <option value="xhigh">xhigh</option>
-                <option value="max">max</option>
-              </select>
-              <select id="direct-perm" class="select small" title="权限">
-                <option value="read-only">read-only</option>
-                <option value="workspace-write">workspace-write</option>
-                <option value="full">full</option>
-              </select>
+          <aside class="sidebar">
+            <div class="sidebar-head">
+              <button class="new-btn" id="btn-new-run" type="button">
+                <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+                  <path d="M8 3v10M3 8h10"/>
+                </svg>
+                <span>新任务</span>
+              </button>
+              <button class="icon-btn subtle" id="btn-clear-runs" type="button" title="清理已完成记录" aria-label="清理已完成">
+                <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M3 4.5h10M6.2 4.5V3.2h3.6v1.3M4.8 4.5l.6 8.3h5.2l.6-8.3"/>
+                </svg>
+              </button>
             </div>
-            <input id="direct-cwd" class="input" type="text" placeholder="工作目录（留空默认当前目录）" />
-            <div class="composer-input-row">
-              <textarea id="direct-task" class="textarea" rows="2" placeholder="0 AGY Token 直发任务给 omp（支持 DeepSeek / Muse Ember 1.1）…"></textarea>
-              <button class="btn primary" id="btn-send" type="button">发送</button>
+            <div class="runs-list" id="runs-list">
+              <div class="empty-sm">暂无运行记录</div>
             </div>
-          </div>
+          </aside>
 
-          <div class="runs-layout">
-            <div class="runs-list-wrap">
-              <div class="section-bar">
-                <span>运行历史</span>
-                <button class="btn ghost tiny" id="btn-clear-runs" type="button">清理已完成</button>
-              </div>
-              <div class="runs-list" id="runs-list">
-                <div class="empty">暂无运行记录</div>
-              </div>
+          <div class="workspace">
+            <div class="ws-head" id="ws-head" hidden></div>
+
+            <div class="ws-scroll" id="ws-scroll">
+              <div class="ws-inner" id="run-detail"></div>
             </div>
-            <div class="run-detail-wrap" id="run-detail">
-              <div class="empty">点击左侧运行记录查看流式思考、工具调用与最终回答</div>
+
+            <!-- Floating bottom composer -->
+            <div class="composer-dock">
+              <div class="composer-box">
+                <div class="composer-ctx" id="composer-ctx" hidden>
+                  <span class="ctx-pill" id="ctx-session-label">续聊会话</span>
+                  <button class="ctx-clear" id="btn-detach-session" type="button" title="断开续聊，开启全新会话">×</button>
+                </div>
+
+                <div class="cwd-bar" id="cwd-bar" hidden>
+                  <span class="cwd-label">CWD</span>
+                  <input id="direct-cwd" class="cwd-input" type="text" placeholder="输入工作目录绝对路径（留空默认当前目录）" />
+                </div>
+
+                <textarea
+                  id="direct-task"
+                  class="composer-input"
+                  rows="2"
+                  placeholder="直接向 omp 派发任务（0 AGY Token · Enter 发送，Shift+Enter 换行）…"
+                ></textarea>
+
+                <div class="composer-foot">
+                  <div class="composer-controls">
+                    <select id="direct-model" class="ghost-select" title="选择模型"></select>
+                    <select id="direct-thinking" class="ghost-select narrow" title="思考深度">
+                      <option value="off">off</option>
+                      <option value="minimal">minimal</option>
+                      <option value="low">low</option>
+                      <option value="medium">medium</option>
+                      <option value="high" selected>high</option>
+                      <option value="xhigh">xhigh</option>
+                      <option value="max">max</option>
+                    </select>
+                    <select id="direct-perm" class="ghost-select narrow" title="工具权限">
+                      <option value="read-only">read-only</option>
+                      <option value="workspace-write">write</option>
+                      <option value="full">full</option>
+                    </select>
+                    <button class="chip-toggle" id="btn-toggle-cwd" type="button" title="指定工作目录">
+                      <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M2 4.5A1.5 1.5 0 0 1 3.5 3h3l1.3 1.5h4.7A1.5 1.5 0 0 1 14 6v5.5a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 2 11.5z"/>
+                      </svg>
+                      <span id="cwd-chip-text">目录</span>
+                    </button>
+                  </div>
+
+                  <button class="send-btn" id="btn-send" type="button" title="发送 (Enter)" aria-label="发送">
+                    <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                      <path d="M8 12.5V3.5M4 7.2L8 3.2l4 4"/>
+                    </svg>
+                  </button>
+                </div>
+              </div>
             </div>
           </div>
         </section>
 
-        <!-- Settings & Catalog -->
+        <!-- Pane 2: Centered grouped settings + pinned & searchable models -->
         <section class="pane" id="pane-settings">
-          <div class="card form-card">
-            <div class="form-grid">
-              <label class="field">
-                <span>默认模型（AGY 未指定 model 时）</span>
-                <select id="set-model" class="select"></select>
-              </label>
-              <label class="field">
-                <span>默认思考深度（thinking）</span>
-                <select id="set-thinking" class="select">
-                  <option value="off">off</option>
-                  <option value="minimal">minimal</option>
-                  <option value="low">low</option>
-                  <option value="medium">medium</option>
-                  <option value="high">high</option>
-                  <option value="xhigh">xhigh</option>
-                  <option value="max">max</option>
-                </select>
-              </label>
-              <label class="field">
-                <span>默认权限模式</span>
-                <select id="set-perm" class="select">
-                  <option value="read-only">read-only（只读安全审阅）</option>
-                  <option value="workspace-write">workspace-write（代码读写+bash）</option>
-                  <option value="full">full（继承全部 omp 工具与 MCP）</option>
-                </select>
-              </label>
-              <label class="field">
-                <span>全局并发上限（防 OpenCode Go 429，1–8）</span>
-                <input id="set-concurrent" class="input" type="number" min="1" max="8" />
-              </label>
-              <label class="field">
-                <span>单任务超时（秒，10–1800）</span>
-                <input id="set-timeout" class="input" type="number" min="10" max="1800" />
-              </label>
-              <label class="field">
-                <span>空闲超时（秒，0=关闭）</span>
-                <input id="set-idle" class="input" type="number" min="0" max="3600" />
-              </label>
-            </div>
-            <div class="toggles">
-              <label class="toggle"><input id="set-ext" type="checkbox" /> 启用 omp Extensions（默认关闭以避免交互插件干扰）</label>
-              <label class="toggle"><input id="set-skills" type="checkbox" /> 加载 omp Skills</label>
-              <label class="toggle"><input id="set-rules" type="checkbox" /> 加载 omp Rules</label>
-            </div>
-            <div class="form-actions">
-              <button class="btn primary" id="btn-save-settings" type="button">保存设置</button>
-              <button class="btn ghost" id="btn-reset-settings" type="button">恢复默认</button>
-              <span class="status-msg" id="save-status"></span>
-            </div>
-          </div>
+          <div class="settings-scroll">
+            <div class="settings-wrap">
+              <div class="group-title">执行默认</div>
+              <div class="group-card">
+                <div class="setting-row">
+                  <div class="setting-info">
+                    <div class="setting-label">默认模型</div>
+                    <div class="setting-desc">AGY 调用未指定 model 时优先使用，留空则跟随 omp config.yml</div>
+                  </div>
+                  <select id="set-model" class="ctrl-select"></select>
+                </div>
+                <div class="setting-row">
+                  <div class="setting-info">
+                    <div class="setting-label">默认思考深度</div>
+                    <div class="setting-desc">传递给 omp 的 --thinking 档位</div>
+                  </div>
+                  <select id="set-thinking" class="ctrl-select">
+                    <option value="off">off</option>
+                    <option value="minimal">minimal</option>
+                    <option value="low">low</option>
+                    <option value="medium">medium</option>
+                    <option value="high">high</option>
+                    <option value="xhigh">xhigh</option>
+                    <option value="max">max</option>
+                  </select>
+                </div>
+                <div class="setting-row">
+                  <div class="setting-info">
+                    <div class="setting-label">默认工具权限</div>
+                    <div class="setting-desc">只读审阅推荐 read-only；需要改文件与跑测试选 workspace-write</div>
+                  </div>
+                  <select id="set-perm" class="ctrl-select">
+                    <option value="read-only">read-only（只读审阅）</option>
+                    <option value="workspace-write">workspace-write（读写+bash）</option>
+                    <option value="full">full（全部工具与 MCP）</option>
+                  </select>
+                </div>
+              </div>
 
-          <div class="card">
-            <div class="section-bar"><span>已发现的 omp 渠道与模型</span></div>
-            <div id="catalog-list" class="catalog-list"></div>
+              <div class="group-title">并发池与超时保护</div>
+              <div class="group-card">
+                <div class="setting-row">
+                  <div class="setting-info">
+                    <div class="setting-label">全局并发上限</div>
+                    <div class="setting-desc">共享排队保护 OpenCode Go 订阅不撞 429（建议 4–6，硬上限 8）</div>
+                  </div>
+                  <div class="stepper" id="concurrent-stepper">
+                    <button class="step-btn" id="step-dec" type="button">−</button>
+                    <input id="set-concurrent" class="step-val" type="number" min="1" max="8" value="4" />
+                    <button class="step-btn" id="step-inc" type="button">+</button>
+                  </div>
+                </div>
+                <div class="setting-row">
+                  <div class="setting-info">
+                    <div class="setting-label">单任务总超时（秒）</div>
+                    <div class="setting-desc">范围 10–1800 秒，超时自动清理整棵子进程树</div>
+                  </div>
+                  <input id="set-timeout" class="ctrl-input" type="number" min="10" max="1800" />
+                </div>
+                <div class="setting-row">
+                  <div class="setting-info">
+                    <div class="setting-label">空闲看门狗（秒）</div>
+                    <div class="setting-desc">无事件输出达到阈值即中止，填 0 关闭</div>
+                  </div>
+                  <input id="set-idle" class="ctrl-input" type="number" min="0" max="3600" />
+                </div>
+              </div>
+
+              <div class="group-title">omp 运行行为</div>
+              <div class="group-card">
+                <div class="setting-row">
+                  <div class="setting-info">
+                    <div class="setting-label">启用 omp Extensions</div>
+                    <div class="setting-desc">默认关闭，避免无头子代理触发交互式扩展或壁纸脚本</div>
+                  </div>
+                  <label class="switch"><input id="set-ext" type="checkbox" /><span class="slider"></span></label>
+                </div>
+                <div class="setting-row">
+                  <div class="setting-info">
+                    <div class="setting-label">加载 omp Skills</div>
+                    <div class="setting-desc">允许无头子代理按需发现并使用本机 omp Skills</div>
+                  </div>
+                  <label class="switch"><input id="set-skills" type="checkbox" /><span class="slider"></span></label>
+                </div>
+                <div class="setting-row">
+                  <div class="setting-info">
+                    <div class="setting-label">加载 omp Rules</div>
+                    <div class="setting-desc">沿用用户与工作区规则约束</div>
+                  </div>
+                  <label class="switch"><input id="set-rules" type="checkbox" /><span class="slider"></span></label>
+                </div>
+              </div>
+
+              <div class="save-bar">
+                <span class="save-status" id="save-status"></span>
+                <div class="save-actions">
+                  <button class="btn-ghost" id="btn-reset-settings" type="button">恢复默认</button>
+                  <button class="btn-primary" id="btn-save-settings" type="button">保存设置</button>
+                </div>
+              </div>
+
+              <div class="group-title">核心主力模型（点击一键设为默认）</div>
+              <div class="pinned-grid" id="pinned-models"></div>
+
+              <div class="catalog-head">
+                <span class="group-title" style="margin:0">全部已发现模型</span>
+                <input id="model-search" class="search-input" type="search" placeholder="筛选模型名或渠道…" />
+              </div>
+              <div id="catalog-list" class="catalog-accordions"></div>
+            </div>
           </div>
         </section>
       </main>
