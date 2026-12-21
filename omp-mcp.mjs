@@ -1,0 +1,1007 @@
+#!/usr/bin/env node
+// Zero-runtime-dependency MCP bridge & Antigravity MCP App server for oh-my-pi (`omp`).
+
+import { randomBytes, createHash } from 'node:crypto';
+import { existsSync, readFileSync } from 'node:fs';
+import path from 'node:path';
+import readline from 'node:readline';
+import { fileURLToPath } from 'node:url';
+
+import { loadOmpCatalog, sanitizeError, stripThinkingSuffix } from './lib/catalog.mjs';
+import {
+  DEFAULT_MCP_SERVER_KEY,
+  getOmpAgentDir,
+  HARD_CAP_CONCURRENT,
+  MAX_TIMEOUT,
+  MIN_TIMEOUT,
+  PERMISSION_MODES,
+  SERVER_VERSION,
+  THINKING_LEVELS,
+} from './lib/constants.mjs';
+import { formatQuotaSummaryLine, getOpenCodeGoQuota } from './lib/ocgo-quota.mjs';
+import { getOmpBinInfo } from './lib/omp-bin.mjs';
+import { spawnOmpRun } from './lib/omp-runner.mjs';
+import { RunStore } from './lib/run-store.mjs';
+import { clampInt, resetUserSettings, resolveEffectiveSettings, writeUserSettings } from './lib/settings.mjs';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const UI_HTML_PATH = path.join(HERE, 'ui', 'panel.html');
+const APP_URI = 'ui://omp-bridge/panel.html';
+const APP_MIME = 'text/html;profile=mcp-app';
+
+const SERVER_INSTRUCTIONS = [
+  'agy-omp-bridge connects Antigravity to local oh-my-pi (omp) headless workers and its configured model providers (including OpenCode Go DeepSeek V4.1 Flash and Muse Ember 1.1).',
+  'Only invoke omp_run, omp_run_parallel, omp_start, omp_wait, omp_cancel, or omp_list_models when the user asks to offload/delegate work to omp, OpenCode Go, DeepSeek, or Muse Ember, or to cross-check with omp.',
+  'Use omp_list_models to inspect authenticated omp models and configured roles.',
+  'Use omp_run for a single synchronous task; use omp_run_parallel to run 2+ independent tasks truly in parallel within one MCP call (you can mix models such as opencode-go/deepseek-v4.1-flash and opencode-go/muse-ember-1.1); or use omp_start + omp_wait / omp_cancel for asynchronous background jobs.',
+  'All workers share a single global concurrency pool (default 4, hard cap 8; excess tasks queue automatically) to protect OpenCode Go from 429 rate limits.',
+  'Always pass cwd=<active workspace path> when working in a project. Pass session_id (from an earlier omp_run) with the same cwd to continue a session; returned session_id values can also be resumed interactively in Tern via `omp --resume <session_id>`.',
+  'Avoid parallel writes to the same files: use permission_mode="read-only" for audits/research or isolate parallel writers by disjoint folders or git worktrees.',
+].join(' ');
+
+const runStore = new RunStore();
+
+// Global concurrency pool shared across all omp_run, omp_run_parallel, omp_start, and UI runs
+let activeSlots = 0;
+const slotQueue = [];
+
+function getMaxConcurrent() {
+  const { effective } = resolveEffectiveSettings();
+  return clampInt(effective.maxConcurrent, 4, 1, HARD_CAP_CONCURRENT);
+}
+
+function acquireSlot() {
+  const limit = getMaxConcurrent();
+  if (activeSlots < limit) {
+    activeSlots += 1;
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    slotQueue.push(resolve);
+  });
+}
+
+function releaseSlot() {
+  activeSlots = Math.max(0, activeSlots - 1);
+  const limit = getMaxConcurrent();
+  while (activeSlots < limit && slotQueue.length > 0) {
+    const next = slotQueue.shift();
+    activeSlots += 1;
+    next();
+  }
+}
+
+// Active handles, background jobs, and duplicate-flight locks
+const activeHandles = new Map(); // runId -> { cancel, requestId }
+const backgroundJobs = new Map(); // jobId -> { id, runId, promise, done, result, createdAt }
+const lockedSessions = new Set();
+const lockedFingerprints = new Set();
+
+function makeId(prefix = 'omp') {
+  return `${prefix}_${Date.now().toString(36)}_${randomBytes(3).toString('hex')}`;
+}
+
+function fingerprint(task, cwd, model) {
+  return createHash('sha256')
+    .update(`${cwd || ''}\0${model || ''}\0${String(task || '').trim()}`)
+    .digest('hex')
+    .slice(0, 16);
+}
+
+// ---------- MCP JSON-RPC transport ----------
+
+function send(msg) {
+  process.stdout.write(JSON.stringify(msg) + '\n');
+}
+
+function reply(id, result) {
+  send({ jsonrpc: '2.0', id, result });
+}
+
+function replyError(id, code, message, data) {
+  const err = { code, message };
+  if (data !== undefined) err.data = data;
+  send({ jsonrpc: '2.0', id, error: err });
+}
+
+function notifyProgress(progressToken, progress, message) {
+  if (progressToken === undefined || progressToken === null) return;
+  send({
+    jsonrpc: '2.0',
+    method: 'notifications/progress',
+    params: { progressToken, progress, message },
+  });
+}
+
+function logErr(line) {
+  process.stderr.write(`[omp-bridge] ${line}\n`);
+}
+
+// ---------- Tool definitions ----------
+
+function buildToolsList() {
+  return [
+    {
+      name: 'omp_list_models',
+      description: 'List authenticated and custom models configured in local oh-my-pi (omp), plus config.yml roles and bridge defaults.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          include_quota: {
+            type: 'boolean',
+            description: 'Also include live OpenCode Go quota summary (default false).',
+          },
+        },
+      },
+    },
+    {
+      name: 'omp_run',
+      description:
+        'Run a single synchronous headless oh-my-pi (omp) worker task. Returns final answer, resumable session_id, usage, and cost.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          task: { type: 'string', description: 'Prompt / task description for omp.' },
+          cwd: { type: 'string', description: 'Absolute working directory for omp (pass active workspace path).' },
+          model: {
+            type: 'string',
+            description: 'Optional model ID (e.g. "opencode-go/deepseek-v4.1-flash", "opencode-go/muse-ember-1.1"). Omit to use bridge/omp default.',
+          },
+          thinking: {
+            type: 'string',
+            enum: THINKING_LEVELS,
+            description: 'Optional thinking level: off, minimal, low, medium, high, xhigh, max.',
+          },
+          permission_mode: {
+            type: 'string',
+            enum: PERMISSION_MODES,
+            description: 'Tool access preset: "read-only" (default), "workspace-write", or "full".',
+          },
+          session_id: {
+            type: 'string',
+            description: 'Optional session_id from a previous omp_run to continue that conversation (cwd must match).',
+          },
+          tools: {
+            type: 'string',
+            description: 'Optional comma-separated omp built-in tool override (e.g. "read,grep,find,bash").',
+          },
+          timeout: {
+            type: 'integer',
+            minimum: MIN_TIMEOUT,
+            maximum: MAX_TIMEOUT,
+            description: 'Wall timeout in seconds (10-1800).',
+          },
+        },
+        required: ['task'],
+      },
+    },
+    {
+      name: 'omp_run_parallel',
+      description:
+        'Run 2 or more independent headless omp tasks truly in parallel within a single MCP call, sharing the OpenCode Go concurrency pool.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          tasks: {
+            type: 'array',
+            minItems: 1,
+            maxItems: 16,
+            items: {
+              type: 'object',
+              properties: {
+                id: { type: 'string', description: 'Optional caller label for this subtask.' },
+                task: { type: 'string', description: 'Prompt / task description.' },
+                cwd: { type: 'string' },
+                model: { type: 'string' },
+                thinking: { type: 'string', enum: THINKING_LEVELS },
+                permission_mode: { type: 'string', enum: PERMISSION_MODES },
+                session_id: { type: 'string' },
+                tools: { type: 'string' },
+                timeout: { type: 'integer', minimum: MIN_TIMEOUT, maximum: MAX_TIMEOUT },
+              },
+              required: ['task'],
+            },
+          },
+          cwd: { type: 'string', description: 'Default working directory applied to items that omit cwd.' },
+          model: { type: 'string', description: 'Default model applied to items that omit model.' },
+          thinking: { type: 'string', enum: THINKING_LEVELS },
+          permission_mode: { type: 'string', enum: PERMISSION_MODES },
+        },
+        required: ['tasks'],
+      },
+    },
+    {
+      name: 'omp_start',
+      description: 'Start an asynchronous background omp task and immediately return a job_id. Use omp_wait or omp_cancel afterwards.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          task: { type: 'string' },
+          cwd: { type: 'string' },
+          model: { type: 'string' },
+          thinking: { type: 'string', enum: THINKING_LEVELS },
+          permission_mode: { type: 'string', enum: PERMISSION_MODES },
+          session_id: { type: 'string' },
+          tools: { type: 'string' },
+          timeout: { type: 'integer', minimum: MIN_TIMEOUT, maximum: MAX_TIMEOUT },
+        },
+        required: ['task'],
+      },
+    },
+    {
+      name: 'omp_wait',
+      description: 'Wait for one or more background omp jobs (started via omp_start) to complete.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          job_id: { type: 'string', description: 'Single job_id to wait on.' },
+          job_ids: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Multiple job_ids to wait on together.',
+          },
+          wait_timeout: {
+            type: 'integer',
+            minimum: 1,
+            maximum: 1800,
+            description: 'Optional max seconds to wait before returning current status (does not cancel running jobs).',
+          },
+        },
+      },
+    },
+    {
+      name: 'omp_cancel',
+      description: 'Cancel a running background omp job (terminates its full process tree).',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          job_id: { type: 'string', description: 'job_id (or run_id) to cancel.' },
+        },
+        required: ['job_id'],
+      },
+    },
+    // ---------- App-only UI entrypoints & panel tools (hidden from AI model) ----------
+    {
+      name: 'omp_open_panel',
+      description: 'Open the OMP Bridge sidebar & aux pane dashboard.',
+      inputSchema: { type: 'object', properties: {} },
+      _meta: {
+        ui: {
+          resourceUri: APP_URI,
+          visibility: ['app'],
+        },
+        'com.google.antigravity/ui': {
+          entrypoints: [
+            { type: 'aux_pane', title: 'OMP Bridge', hideFloatingComposer: true },
+            { type: 'global', title: 'OMP Bridge' },
+          ],
+        },
+      },
+    },
+    {
+      name: 'omp_ui_snapshot',
+      description: 'Fetch bridge status, models, effective settings, quota, and recent runs.',
+      inputSchema: {
+        type: 'object',
+        properties: { refresh_quota: { type: 'boolean' } },
+      },
+      _meta: { ui: { visibility: ['app'] } },
+    },
+    {
+      name: 'omp_ui_save_settings',
+      description: 'Persist OMP Bridge settings patch.',
+      inputSchema: { type: 'object', properties: { patch: { type: 'object' } }, required: ['patch'] },
+      _meta: { ui: { visibility: ['app'] } },
+    },
+    {
+      name: 'omp_ui_reset_settings',
+      description: 'Reset OMP Bridge user settings to defaults.',
+      inputSchema: { type: 'object', properties: {} },
+      _meta: { ui: { visibility: ['app'] } },
+    },
+    {
+      name: 'omp_ui_quota',
+      description: 'Fetch OpenCode Go quota status.',
+      inputSchema: { type: 'object', properties: { refresh: { type: 'boolean' } } },
+      _meta: { ui: { visibility: ['app'] } },
+    },
+    {
+      name: 'omp_ui_runs_list',
+      description: 'List recent OMP Bridge runs.',
+      inputSchema: { type: 'object', properties: { limit: { type: 'integer' } } },
+      _meta: { ui: { visibility: ['app'] } },
+    },
+    {
+      name: 'omp_ui_run_detail',
+      description: 'Get full detail and streaming event timeline for a run.',
+      inputSchema: { type: 'object', properties: { run_id: { type: 'string' } }, required: ['run_id'] },
+      _meta: { ui: { visibility: ['app'] } },
+    },
+    {
+      name: 'omp_ui_run_stop',
+      description: 'Stop a running omp task from the UI.',
+      inputSchema: { type: 'object', properties: { run_id: { type: 'string' } }, required: ['run_id'] },
+      _meta: { ui: { visibility: ['app'] } },
+    },
+    {
+      name: 'omp_ui_run_send',
+      description: 'Launch a direct 0-AGY-token omp prompt from the sidebar UI.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          task: { type: 'string' },
+          cwd: { type: 'string' },
+          model: { type: 'string' },
+          thinking: { type: 'string' },
+          permission_mode: { type: 'string' },
+          session_id: { type: 'string' },
+        },
+        required: ['task'],
+      },
+      _meta: { ui: { visibility: ['app'] } },
+    },
+    {
+      name: 'omp_ui_runs_clear',
+      description: 'Clear completed/failed runs from history.',
+      inputSchema: { type: 'object', properties: {} },
+      _meta: { ui: { visibility: ['app'] } },
+    },
+  ];
+}
+
+// ---------- Core Execution Engine ----------
+
+function resolveRunConfig(args) {
+  const { effective } = resolveEffectiveSettings();
+  const catalog = loadOmpCatalog();
+  const bin = getOmpBinInfo();
+  if (!bin.ok) throw new Error(bin.error);
+
+  const task = typeof args?.task === 'string' ? args.task.trim() : '';
+  if (!task) throw new Error('Missing required non-empty "task" string.');
+
+  const cwd = typeof args?.cwd === 'string' && args.cwd.trim() ? path.resolve(args.cwd.trim()) : process.cwd();
+  if (!existsSync(cwd)) throw new Error(`Working directory does not exist: ${cwd}`);
+
+  const rawModel = typeof args?.model === 'string' && args.model.trim() ? args.model.trim() : effective.defaultModel || catalog.defaultRoleModel || null;
+  const parsedModel = stripThinkingSuffix(rawModel);
+
+  const thinking =
+    typeof args?.thinking === 'string' && THINKING_LEVELS.includes(args.thinking.trim())
+      ? args.thinking.trim()
+      : parsedModel.thinking || effective.defaultThinking || catalog.defaultRoleThinking || 'high';
+
+  const permissionMode =
+    typeof args?.permission_mode === 'string' && PERMISSION_MODES.includes(args.permission_mode.trim())
+      ? args.permission_mode.trim()
+      : effective.defaultPermissionMode || 'read-only';
+
+  const sessionId = typeof args?.session_id === 'string' && args.session_id.trim() ? args.session_id.trim() : null;
+  const customTools = typeof args?.tools === 'string' && args.tools.trim() ? args.tools.trim() : null;
+  const timeoutSec = clampInt(args?.timeout, effective.defaultTimeout, MIN_TIMEOUT, MAX_TIMEOUT);
+
+  return {
+    binPath: bin.binPath,
+    task,
+    cwd,
+    model: parsedModel.model,
+    thinking,
+    permissionMode,
+    sessionId,
+    customTools,
+    timeoutSec,
+    startupTimeoutSec: effective.startupTimeout,
+    idleTimeoutSec: effective.idleTimeout,
+    enableExtensions: effective.enableExtensions,
+    enableSkills: effective.enableSkills,
+    enableRules: effective.enableRules,
+    secrets: catalog.secrets,
+  };
+}
+
+function executeManagedRun(args, { source = 'omp_run', requestId = null, progressToken = null } = {}) {
+  const cfg = resolveRunConfig(args);
+  const fp = fingerprint(cfg.task, cfg.cwd, cfg.model);
+
+  if (cfg.sessionId && lockedSessions.has(cfg.sessionId)) {
+    throw new Error(`Session "${cfg.sessionId}" already has an active run in progress.`);
+  }
+  if (lockedFingerprints.has(fp)) {
+    throw new Error('An identical (task, cwd, model) run is already in progress. Wait for it to finish before re-submitting.');
+  }
+
+  const runId = makeId('run');
+  if (cfg.sessionId) lockedSessions.add(cfg.sessionId);
+  lockedFingerprints.add(fp);
+
+  runStore.create({
+    id: runId,
+    source,
+    status: 'queued',
+    task: cfg.task,
+    cwd: cfg.cwd,
+    model: cfg.model || '(omp default)',
+    thinking: cfg.thinking,
+    permissionMode: cfg.permissionMode,
+    sessionId: cfg.sessionId,
+  });
+
+  let handle = null;
+  let preCancelled = false;
+  let progressStep = 0;
+
+  const cancel = () => {
+    preCancelled = true;
+    if (handle) handle.cancel();
+  };
+  activeHandles.set(runId, { cancel, requestId });
+
+  const promise = (async () => {
+    let slotAcquired = false;
+    let heartbeat = null;
+    try {
+      if (activeSlots >= getMaxConcurrent()) {
+        notifyProgress(progressToken, ++progressStep, `[${runId}] Queued (${activeSlots}/${getMaxConcurrent()} busy)…`);
+      }
+      await acquireSlot();
+      slotAcquired = true;
+
+      if (preCancelled) {
+        const res = {
+          ok: false,
+          runId,
+          answer: '',
+          error: 'Cancelled while queued.',
+          terminationReason: 'cancelled',
+          durationMs: 0,
+          model: cfg.model,
+          sessionId: cfg.sessionId,
+          usage: null,
+          costUsd: 0,
+          toolCount: 0,
+        };
+        runStore.update(runId, { status: 'cancelled', endedAt: Date.now(), error: res.error, durationMs: 0 });
+        return res;
+      }
+
+      runStore.update(runId, { status: 'running', startedAt: Date.now() });
+      notifyProgress(progressToken, ++progressStep, `[${runId}] Running omp (${cfg.model || 'default'})…`);
+
+      heartbeat = setInterval(() => {
+        notifyProgress(progressToken, ++progressStep, `[${runId}] omp still running…`);
+      }, 15_000);
+
+      handle = spawnOmpRun({
+        ...cfg,
+        runId,
+        onProgress: (msg) => {
+          notifyProgress(progressToken, ++progressStep, `[${runId}] ${msg}`);
+        },
+        onEvent: (ev) => {
+          if (ev.kind === 'session' && ev.text) {
+            runStore.update(runId, { sessionId: ev.text });
+          }
+          runStore.appendEvent(runId, ev);
+        },
+      });
+
+      const result = await handle.promise;
+      runStore.update(runId, {
+        status: result.ok ? 'completed' : result.terminationReason === 'cancelled' ? 'cancelled' : 'error',
+        endedAt: Date.now(),
+        durationMs: result.durationMs,
+        model: result.model || cfg.model || '',
+        sessionId: result.sessionId || cfg.sessionId || null,
+        answer: result.answer || '',
+        error: result.error || null,
+        usage: result.usage || null,
+        costUsd: typeof result.costUsd === 'number' ? result.costUsd : null,
+        toolCount: result.toolCount || 0,
+      });
+      runStore.flushEvents(runId);
+      return result;
+    } finally {
+      if (heartbeat) clearInterval(heartbeat);
+      activeHandles.delete(runId);
+      if (cfg.sessionId) lockedSessions.delete(cfg.sessionId);
+      lockedFingerprints.delete(fp);
+      if (slotAcquired) releaseSlot();
+    }
+  })();
+
+  return { runId, promise, cancel };
+}
+
+function formatRunText(res, label = null) {
+  const header = [
+    label ? `[${label}]` : null,
+    `status=${res.ok ? 'ok' : res.terminationReason || 'error'}`,
+    res.model ? `model=${res.model}` : null,
+    res.sessionId ? `session_id=${res.sessionId}` : null,
+    typeof res.durationMs === 'number' ? `duration=${(res.durationMs / 1000).toFixed(1)}s` : null,
+    res.toolCount ? `tools=${res.toolCount}` : null,
+    res.usage?.totalTokens ? `tokens=${res.usage.totalTokens}` : null,
+    typeof res.costUsd === 'number' && res.costUsd > 0 ? `cost=$${res.costUsd.toFixed(4)}` : null,
+  ]
+    .filter(Boolean)
+    .join(' | ');
+
+  if (!res.ok) {
+    return `${header}\nERROR: ${res.error || 'Unknown error'}${res.answer ? `\n\nPartial output:\n${res.answer}` : ''}`;
+  }
+  return `${header}\n\n${res.answer || '(empty response)'}`;
+}
+
+function pruneFinishedBackgroundJobs() {
+  if (backgroundJobs.size <= 40) return;
+  const finished = [...backgroundJobs.values()]
+    .filter((j) => j.done)
+    .sort((a, b) => a.createdAt - b.createdAt);
+  while (backgroundJobs.size > 40 && finished.length > 0) {
+    backgroundJobs.delete(finished.shift().id);
+  }
+}
+
+// ---------- Tool Handlers ----------
+
+async function handleListModels(args) {
+  const catalog = loadOmpCatalog();
+  const { effective } = resolveEffectiveSettings();
+  const bin = getOmpBinInfo();
+
+  const lines = [];
+  lines.push(`omp binary: ${bin.ok ? `${bin.binPath} (v${bin.version || '?'})` : `NOT FOUND (${bin.error})`}`);
+  lines.push(
+    `Bridge defaults: model=${effective.defaultModel || catalog.defaultRoleModel || '(omp default)'} | thinking=${effective.defaultThinking} | permission=${effective.defaultPermissionMode} | maxConcurrent=${effective.maxConcurrent}/${HARD_CAP_CONCURRENT}`
+  );
+  if (Object.keys(catalog.roles).length > 0) {
+    const rolePairs = Object.entries(catalog.roles)
+      .filter(([k]) => k !== 'web')
+      .map(([k, v]) => `${k}=${v}`);
+    if (rolePairs.length) lines.push(`config.yml roles: ${rolePairs.join(', ')}`);
+  }
+
+  for (const prov of catalog.providers) {
+    lines.push(`\nProvider: ${prov.id} (${prov.models.length} models)`);
+    for (const m of prov.models) {
+      const ctx = m.contextWindow ? `${Math.round(m.contextWindow / 1000)}k` : '?';
+      lines.push(`  - ${m.fullId}  (${m.name}${m.reasoning ? ', reasoning' : ''}, ctx=${ctx})`);
+    }
+  }
+
+  let quota = null;
+  if (args?.include_quota) {
+    quota = await getOpenCodeGoQuota();
+    const qLine = formatQuotaSummaryLine(quota);
+    if (qLine) lines.push(`\n${qLine}`);
+  }
+
+  return {
+    content: [{ type: 'text', text: lines.join('\n') }],
+    structuredContent: {
+      binary: bin,
+      defaults: effective,
+      roles: catalog.roles,
+      providers: catalog.providers,
+      quota,
+    },
+  };
+}
+
+async function handleRun(args, requestId, meta) {
+  const { promise } = executeManagedRun(args, {
+    source: 'omp_run',
+    requestId,
+    progressToken: meta?.progressToken ?? null,
+  });
+  const res = await promise;
+  return {
+    isError: !res.ok,
+    content: [{ type: 'text', text: formatRunText(res) }],
+    structuredContent: res,
+  };
+}
+
+async function handleRunParallel(args, requestId, meta) {
+  const items = Array.isArray(args?.tasks) ? args.tasks : [];
+  if (items.length === 0) throw new Error('tasks must be a non-empty array.');
+
+  const runs = items.map((item, idx) => {
+    const label = item.id || `task_${idx + 1}`;
+    const merged = {
+      ...item,
+      cwd: item.cwd || args.cwd,
+      model: item.model || args.model,
+      thinking: item.thinking || args.thinking,
+      permission_mode: item.permission_mode || args.permission_mode,
+    };
+    try {
+      const started = executeManagedRun(merged, {
+        source: 'omp_run_parallel',
+        requestId,
+        progressToken: meta?.progressToken ?? null,
+      });
+      return { label, promise: started.promise };
+    } catch (err) {
+      return {
+        label,
+        promise: Promise.resolve({
+          ok: false,
+          error: err?.message || String(err),
+          terminationReason: 'validation_error',
+          answer: '',
+          durationMs: 0,
+        }),
+      };
+    }
+  });
+
+  const results = await Promise.all(
+    runs.map(async (r) => ({ id: r.label, ...(await r.promise) }))
+  );
+
+  const okCount = results.filter((r) => r.ok).length;
+  const text = [
+    `Parallel batch finished: ${okCount}/${results.length} succeeded.`,
+    ...results.map((r) => `\n---\n${formatRunText(r, r.id)}`),
+  ].join('\n');
+
+  return {
+    isError: okCount === 0,
+    content: [{ type: 'text', text }],
+    structuredContent: { total: results.length, succeeded: okCount, results },
+  };
+}
+
+function handleStart(args) {
+  pruneFinishedBackgroundJobs();
+  const started = executeManagedRun(args, { source: 'omp_start' });
+  const jobId = started.runId;
+  const job = {
+    id: jobId,
+    runId: started.runId,
+    promise: started.promise,
+    done: false,
+    result: null,
+    createdAt: Date.now(),
+  };
+  backgroundJobs.set(jobId, job);
+  started.promise.then((res) => {
+    job.done = true;
+    job.result = res;
+  });
+
+  return {
+    content: [
+      {
+        type: 'text',
+        text: `Started background omp job: job_id=${jobId} (active=${activeSlots}/${getMaxConcurrent()}, queued=${slotQueue.length}). Use omp_wait or omp_cancel with this job_id.`,
+      },
+    ],
+    structuredContent: {
+      job_id: jobId,
+      status: 'started',
+      pool: { active: activeSlots, max: getMaxConcurrent(), queued: slotQueue.length },
+    },
+  };
+}
+
+async function handleWait(args, _requestId, meta) {
+  const ids = [];
+  if (typeof args?.job_id === 'string' && args.job_id.trim()) ids.push(args.job_id.trim());
+  if (Array.isArray(args?.job_ids)) {
+    for (const id of args.job_ids) {
+      if (typeof id === 'string' && id.trim() && !ids.includes(id.trim())) ids.push(id.trim());
+    }
+  }
+  if (ids.length === 0) throw new Error('Provide job_id or job_ids.');
+
+  const missing = ids.filter((id) => !backgroundJobs.has(id));
+  if (missing.length > 0) throw new Error(`Unknown job_id(s): ${missing.join(', ')}`);
+
+  const jobs = ids.map((id) => backgroundJobs.get(id));
+  const waitMs = args?.wait_timeout ? clampInt(args.wait_timeout, 600, 1, 1800) * 1000 : 0;
+
+  let progressStep = 0;
+  const hb = setInterval(() => {
+    const doneCount = jobs.filter((j) => j.done).length;
+    notifyProgress(meta?.progressToken, ++progressStep, `Waiting on omp jobs (${doneCount}/${jobs.length} done)…`);
+  }, 10_000);
+
+  try {
+    const allDone = Promise.all(jobs.map((j) => j.promise));
+    if (waitMs > 0) {
+      await Promise.race([
+        allDone,
+        new Promise((resolve) => setTimeout(resolve, waitMs)),
+      ]);
+    } else {
+      await allDone;
+    }
+  } finally {
+    clearInterval(hb);
+  }
+
+  const summaries = jobs.map((j) =>
+    j.done
+      ? { job_id: j.id, done: true, ...j.result }
+      : { job_id: j.id, done: false, status: runStore.getDetail(j.id)?.run?.status || 'running' }
+  );
+
+  const text = summaries
+    .map((s) => (s.done ? formatRunText(s, s.job_id) : `[${s.job_id}] still ${s.status}`))
+    .join('\n\n---\n\n');
+
+  return {
+    content: [{ type: 'text', text }],
+    structuredContent: { jobs: summaries },
+  };
+}
+
+function handleCancel(args) {
+  const id = typeof args?.job_id === 'string' ? args.job_id.trim() : '';
+  if (!id) throw new Error('Missing job_id.');
+  const h = activeHandles.get(id);
+  if (h) {
+    h.cancel();
+    return {
+      content: [{ type: 'text', text: `Cancellation requested for ${id}.` }],
+      structuredContent: { job_id: id, cancelled: true },
+    };
+  }
+  const job = backgroundJobs.get(id);
+  if (job?.done) {
+    return {
+      content: [{ type: 'text', text: `Job ${id} already finished.` }],
+      structuredContent: { job_id: id, cancelled: false, alreadyFinished: true },
+    };
+  }
+  return {
+    isError: true,
+    content: [{ type: 'text', text: `No active run found for ${id}.` }],
+    structuredContent: { job_id: id, cancelled: false },
+  };
+}
+
+// ---------- UI / App-only Handlers ----------
+
+async function buildSnapshot(refreshQuota = false) {
+  const bin = getOmpBinInfo({ refresh: refreshQuota });
+  const catalog = loadOmpCatalog();
+  const { settingsPath, overrides, effective } = resolveEffectiveSettings();
+  const quota = await getOpenCodeGoQuota({ refresh: refreshQuota });
+  return {
+    version: SERVER_VERSION,
+    serverName: process.env.OMP_BRIDGE_MCP_NAME || DEFAULT_MCP_SERVER_KEY,
+    binary: bin,
+    ompAgentDir: getOmpAgentDir(),
+    settingsPath,
+    overrides,
+    effective,
+    roles: catalog.roles,
+    providers: catalog.providers,
+    quota,
+    pool: { active: activeSlots, max: getMaxConcurrent(), queued: slotQueue.length, hardCap: HARD_CAP_CONCURRENT },
+    runs: runStore.list(40),
+  };
+}
+
+async function handleUiOpenPanel() {
+  const snap = await buildSnapshot(false);
+  return {
+    content: [{ type: 'text', text: 'OMP Bridge panel opened.' }],
+    structuredContent: snap,
+  };
+}
+
+async function handleUiRunSend(args) {
+  const started = executeManagedRun(args, { source: 'sidebar_ui' });
+  const jobId = started.runId;
+  const job = { id: jobId, runId: jobId, promise: started.promise, done: false, result: null, createdAt: Date.now() };
+  backgroundJobs.set(jobId, job);
+  started.promise.then((res) => {
+    job.done = true;
+    job.result = res;
+  });
+  return {
+    content: [{ type: 'text', text: `Started run ${jobId}` }],
+    structuredContent: { run_id: jobId, pool: { active: activeSlots, max: getMaxConcurrent(), queued: slotQueue.length } },
+  };
+}
+
+// ---------- Dispatcher ----------
+
+async function handleCall(params, requestId) {
+  const name = params?.name;
+  const args = params?.arguments || {};
+  const meta = params?._meta || {};
+
+  try {
+    switch (name) {
+      case 'omp_list_models':
+        return await handleListModels(args);
+      case 'omp_run':
+        return await handleRun(args, requestId, meta);
+      case 'omp_run_parallel':
+        return await handleRunParallel(args, requestId, meta);
+      case 'omp_start':
+        return handleStart(args);
+      case 'omp_wait':
+        return await handleWait(args, requestId, meta);
+      case 'omp_cancel':
+        return handleCancel(args);
+      case 'omp_open_panel':
+        return await handleUiOpenPanel();
+      case 'omp_ui_snapshot': {
+        const snap = await buildSnapshot(Boolean(args?.refresh_quota));
+        return { content: [{ type: 'text', text: 'ok' }], structuredContent: snap };
+      }
+      case 'omp_ui_save_settings': {
+        writeUserSettings(args?.patch || {});
+        const snap = await buildSnapshot(false);
+        return { content: [{ type: 'text', text: 'saved' }], structuredContent: snap };
+      }
+      case 'omp_ui_reset_settings': {
+        resetUserSettings();
+        const snap = await buildSnapshot(false);
+        return { content: [{ type: 'text', text: 'reset' }], structuredContent: snap };
+      }
+      case 'omp_ui_quota': {
+        const quota = await getOpenCodeGoQuota({ refresh: Boolean(args?.refresh) });
+        return { content: [{ type: 'text', text: formatQuotaSummaryLine(quota) || quota.error || 'ok' }], structuredContent: quota };
+      }
+      case 'omp_ui_runs_list': {
+        const runs = runStore.list(clampInt(args?.limit, 40, 1, 60));
+        return {
+          content: [{ type: 'text', text: `${runs.length} runs` }],
+          structuredContent: {
+            runs,
+            pool: { active: activeSlots, max: getMaxConcurrent(), queued: slotQueue.length, hardCap: HARD_CAP_CONCURRENT },
+          },
+        };
+      }
+      case 'omp_ui_run_detail': {
+        const detail = runStore.getDetail(String(args?.run_id || ''));
+        if (!detail) return { isError: true, content: [{ type: 'text', text: 'Run not found' }] };
+        return { content: [{ type: 'text', text: detail.run.status }], structuredContent: detail };
+      }
+      case 'omp_ui_run_stop': {
+        return handleCancel({ job_id: args?.run_id });
+      }
+      case 'omp_ui_run_send':
+        return await handleUiRunSend(args);
+      case 'omp_ui_runs_clear': {
+        runStore.clearFinished();
+        return { content: [{ type: 'text', text: 'cleared' }], structuredContent: { runs: runStore.list(40) } };
+      }
+      default:
+        throw new Error(`Unknown tool: ${name}`);
+    }
+  } catch (err) {
+    const safeMsg = sanitizeError(err?.message || String(err));
+    return {
+      isError: true,
+      content: [{ type: 'text', text: safeMsg }],
+    };
+  }
+}
+
+function handleResourcesList() {
+  return {
+    resources: [
+      {
+        uri: APP_URI,
+        name: 'OMP Bridge Panel',
+        description: 'Interactive sidebar & aux pane UI for OMP Bridge.',
+        mimeType: APP_MIME,
+        _meta: { ui: { prefersBorder: false } },
+      },
+    ],
+  };
+}
+
+function handleResourcesRead(params) {
+  const uri = params?.uri;
+  if (uri !== APP_URI) {
+    throw new Error(`Unknown resource URI: ${uri}`);
+  }
+  const html = existsSync(UI_HTML_PATH)
+    ? readFileSync(UI_HTML_PATH, 'utf8')
+    : '<!doctype html><html><body style="font-family:sans-serif;padding:16px">OMP Bridge UI not built yet. Run <code>npm run build:ui</code>.</body></html>';
+  return {
+    contents: [
+      {
+        uri: APP_URI,
+        mimeType: APP_MIME,
+        text: html,
+        _meta: { ui: { prefersBorder: false } },
+      },
+    ],
+  };
+}
+
+function handleCancelled(params) {
+  const targetId = params?.requestId;
+  if (targetId === undefined || targetId === null) return;
+  for (const [, entry] of activeHandles.entries()) {
+    if (entry.requestId === targetId) entry.cancel();
+  }
+}
+
+async function onLine(line) {
+  const trimmed = line.trim();
+  if (!trimmed) return;
+  let msg;
+  try {
+    msg = JSON.parse(trimmed);
+  } catch {
+    return;
+  }
+
+  const { id, method, params } = msg;
+
+  // Notification (no id)
+  if (id === undefined || id === null) {
+    if (method === 'notifications/cancelled') handleCancelled(params);
+    return;
+  }
+
+  try {
+    switch (method) {
+      case 'initialize': {
+        const clientProto = params?.protocolVersion || '2025-03-26';
+        reply(id, {
+          protocolVersion: clientProto,
+          capabilities: {
+            tools: { listChanged: false },
+            resources: { subscribe: false, listChanged: false },
+          },
+          serverInfo: { name: 'agy-omp-bridge', version: SERVER_VERSION },
+          instructions: SERVER_INSTRUCTIONS,
+        });
+        break;
+      }
+      case 'ping':
+        reply(id, {});
+        break;
+      case 'tools/list':
+        reply(id, { tools: buildToolsList() });
+        break;
+      case 'tools/call': {
+        const result = await handleCall(params, id);
+        reply(id, result);
+        break;
+      }
+      case 'resources/list':
+        reply(id, handleResourcesList());
+        break;
+      case 'resources/read':
+        reply(id, handleResourcesRead(params));
+        break;
+      default:
+        replyError(id, -32601, `Method not found: ${method}`);
+    }
+  } catch (err) {
+    replyError(id, -32603, sanitizeError(err?.message || String(err)));
+  }
+}
+
+function shutdown() {
+  for (const [, entry] of activeHandles.entries()) {
+    try {
+      entry.cancel();
+    } catch {
+      /* ignore */
+    }
+  }
+  process.exit(0);
+}
+
+process.on('SIGINT', shutdown);
+process.on('SIGTERM', shutdown);
+
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on('line', (line) => {
+  onLine(line).catch((err) => logErr(err?.stack || String(err)));
+});
+rl.on('close', shutdown);

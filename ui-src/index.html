@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>OMP Bridge</title>
+    <style>
+      /*__INLINE_CSS__*/
+    </style>
+  </head>
+  <body>
+    <div id="app" class="shell">
+      <header class="topbar">
+        <div class="brand">
+          <span class="brand-dot">π</span>
+          <div>
+            <div class="brand-title">OMP Bridge</div>
+            <div class="brand-sub" id="bin-meta">正在连接…</div>
+          </div>
+        </div>
+        <div class="top-pills">
+          <span class="pill" id="pool-pill" title="并发池占用 / 上限">池 0/4</span>
+          <button class="btn ghost" id="btn-refresh" type="button">刷新</button>
+        </div>
+      </header>
+
+      <section class="quota-strip" id="quota-strip">
+        <div class="quota-head">
+          <span class="quota-label">OpenCode Go 额度</span>
+          <span class="quota-source" id="quota-source"></span>
+        </div>
+        <div class="quota-bars" id="quota-bars">
+          <div class="muted">正在加载额度…</div>
+        </div>
+      </section>
+
+      <nav class="tabs" role="tablist">
+        <button class="tab active" data-tab="runs" type="button">运行与直发</button>
+        <button class="tab" data-tab="settings" type="button">模型与设置</button>
+      </nav>
+
+      <main class="content">
+        <!-- Runs & Direct 0-AGY-Token Prompt -->
+        <section class="pane active" id="pane-runs">
+          <div class="card composer-card">
+            <div class="composer-row">
+              <select id="direct-model" class="select" title="选择模型"></select>
+              <select id="direct-thinking" class="select small" title="思考深度">
+                <option value="off">off</option>
+                <option value="minimal">minimal</option>
+                <option value="low">low</option>
+                <option value="medium">medium</option>
+                <option value="high" selected>high</option>
+                <option value="xhigh">xhigh</option>
+                <option value="max">max</option>
+              </select>
+              <select id="direct-perm" class="select small" title="权限">
+                <option value="read-only">read-only</option>
+                <option value="workspace-write">workspace-write</option>
+                <option value="full">full</option>
+              </select>
+            </div>
+            <input id="direct-cwd" class="input" type="text" placeholder="工作目录（留空默认当前目录）" />
+            <div class="composer-input-row">
+              <textarea id="direct-task" class="textarea" rows="2" placeholder="0 AGY Token 直发任务给 omp（支持 DeepSeek / Muse Ember 1.1）…"></textarea>
+              <button class="btn primary" id="btn-send" type="button">发送</button>
+            </div>
+          </div>
+
+          <div class="runs-layout">
+            <div class="runs-list-wrap">
+              <div class="section-bar">
+                <span>运行历史</span>
+                <button class="btn ghost tiny" id="btn-clear-runs" type="button">清理已完成</button>
+              </div>
+              <div class="runs-list" id="runs-list">
+                <div class="empty">暂无运行记录</div>
+              </div>
+            </div>
+            <div class="run-detail-wrap" id="run-detail">
+              <div class="empty">点击左侧运行记录查看流式思考、工具调用与最终回答</div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Settings & Catalog -->
+        <section class="pane" id="pane-settings">
+          <div class="card form-card">
+            <div class="form-grid">
+              <label class="field">
+                <span>默认模型（AGY 未指定 model 时）</span>
+                <select id="set-model" class="select"></select>
+              </label>
+              <label class="field">
+                <span>默认思考深度（thinking）</span>
+                <select id="set-thinking" class="select">
+                  <option value="off">off</option>
+                  <option value="minimal">minimal</option>
+                  <option value="low">low</option>
+                  <option value="medium">medium</option>
+                  <option value="high">high</option>
+                  <option value="xhigh">xhigh</option>
+                  <option value="max">max</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>默认权限模式</span>
+                <select id="set-perm" class="select">
+                  <option value="read-only">read-only（只读安全审阅）</option>
+                  <option value="workspace-write">workspace-write（代码读写+bash）</option>
+                  <option value="full">full（继承全部 omp 工具与 MCP）</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>全局并发上限（防 OpenCode Go 429，1–8）</span>
+                <input id="set-concurrent" class="input" type="number" min="1" max="8" />
+              </label>
+              <label class="field">
+                <span>单任务超时（秒，10–1800）</span>
+                <input id="set-timeout" class="input" type="number" min="10" max="1800" />
+              </label>
+              <label class="field">
+                <span>空闲超时（秒，0=关闭）</span>
+                <input id="set-idle" class="input" type="number" min="0" max="3600" />
+              </label>
+            </div>
+            <div class="toggles">
+              <label class="toggle"><input id="set-ext" type="checkbox" /> 启用 omp Extensions（默认关闭以避免交互插件干扰）</label>
+              <label class="toggle"><input id="set-skills" type="checkbox" /> 加载 omp Skills</label>
+              <label class="toggle"><input id="set-rules" type="checkbox" /> 加载 omp Rules</label>
+            </div>
+            <div class="form-actions">
+              <button class="btn primary" id="btn-save-settings" type="button">保存设置</button>
+              <button class="btn ghost" id="btn-reset-settings" type="button">恢复默认</button>
+              <span class="status-msg" id="save-status"></span>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="section-bar"><span>已发现的 omp 渠道与模型</span></div>
+            <div id="catalog-list" class="catalog-list"></div>
+          </div>
+        </section>
+      </main>
+    </div>
+    <script type="module">
+      /*__INLINE_JS__*/
+    </script>
+  </body>
+</html>
