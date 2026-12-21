@@ -9,9 +9,9 @@ import { fileURLToPath } from 'node:url';
 
 import { loadOmpCatalog, sanitizeError, stripThinkingSuffix } from './lib/catalog.mjs';
 import {
+  DEFAULT_MAX_CONCURRENT,
   DEFAULT_MCP_SERVER_KEY,
   getOmpAgentDir,
-  HARD_CAP_CONCURRENT,
   MAX_TIMEOUT,
   MIN_TIMEOUT,
   PERMISSION_MODES,
@@ -34,7 +34,7 @@ const SERVER_INSTRUCTIONS = [
   'Only invoke omp_run, omp_run_parallel, omp_start, omp_wait, omp_cancel, or omp_list_models when the user asks to offload/delegate work to omp, OpenCode Go, DeepSeek, or Muse Ember, or to cross-check with omp.',
   'Use omp_list_models to inspect authenticated omp models and configured roles.',
   'Use omp_run for a single synchronous task; use omp_run_parallel to run 2+ independent tasks truly in parallel within one MCP call (you can mix models such as opencode-go/deepseek-v4.1-flash and opencode-go/muse-ember-1.1); or use omp_start + omp_wait / omp_cancel for asynchronous background jobs.',
-  'All workers share a single global concurrency pool (default 4, hard cap 8; excess tasks queue automatically) to protect OpenCode Go from 429 rate limits.',
+  'All workers share a single global concurrency pool (default 16, user-configurable with no hard upper cap; excess tasks queue automatically).',
   'Always pass cwd=<active workspace path> when working in a project. Pass session_id (from an earlier omp_run) with the same cwd to continue a session; returned session_id values can also be resumed interactively in Tern via `omp --resume <session_id>`.',
   'Avoid parallel writes to the same files: use permission_mode="read-only" for audits/research or isolate parallel writers by disjoint folders or git worktrees.',
 ].join(' ');
@@ -47,7 +47,17 @@ const slotQueue = [];
 
 function getMaxConcurrent() {
   const { effective } = resolveEffectiveSettings();
-  return clampInt(effective.maxConcurrent, 4, 1, HARD_CAP_CONCURRENT);
+  const n = Number(effective.maxConcurrent);
+  return Number.isFinite(n) && n >= 1 ? Math.round(n) : DEFAULT_MAX_CONCURRENT;
+}
+
+function drainSlotQueue() {
+  const limit = getMaxConcurrent();
+  while (activeSlots < limit && slotQueue.length > 0) {
+    const next = slotQueue.shift();
+    activeSlots += 1;
+    next();
+  }
 }
 
 function acquireSlot() {
@@ -63,12 +73,7 @@ function acquireSlot() {
 
 function releaseSlot() {
   activeSlots = Math.max(0, activeSlots - 1);
-  const limit = getMaxConcurrent();
-  while (activeSlots < limit && slotQueue.length > 0) {
-    const next = slotQueue.shift();
-    activeSlots += 1;
-    next();
-  }
+  drainSlotQueue();
 }
 
 // Active handles, background jobs, and duplicate-flight locks
@@ -185,7 +190,6 @@ function buildToolsList() {
           tasks: {
             type: 'array',
             minItems: 1,
-            maxItems: 16,
             items: {
               type: 'object',
               properties: {
@@ -552,7 +556,7 @@ async function handleListModels(args) {
   const lines = [];
   lines.push(`omp binary: ${bin.ok ? `${bin.binPath} (v${bin.version || '?'})` : `NOT FOUND (${bin.error})`}`);
   lines.push(
-    `Bridge defaults: model=${effective.defaultModel || catalog.defaultRoleModel || '(omp default)'} | thinking=${effective.defaultThinking} | permission=${effective.defaultPermissionMode} | maxConcurrent=${effective.maxConcurrent}/${HARD_CAP_CONCURRENT}`
+    `Bridge defaults: model=${effective.defaultModel || catalog.defaultRoleModel || '(omp default)'} | thinking=${effective.defaultThinking} | permission=${effective.defaultPermissionMode} | maxConcurrent=${effective.maxConcurrent}`
   );
   if (Object.keys(catalog.roles).length > 0) {
     const rolePairs = Object.entries(catalog.roles)
@@ -781,7 +785,7 @@ async function buildSnapshot(refreshQuota = false) {
     roles: catalog.roles,
     providers: catalog.providers,
     quota,
-    pool: { active: activeSlots, max: getMaxConcurrent(), queued: slotQueue.length, hardCap: HARD_CAP_CONCURRENT },
+    pool: { active: activeSlots, max: getMaxConcurrent(), queued: slotQueue.length },
     runs: runStore.list(40),
   };
 }
@@ -838,11 +842,13 @@ async function handleCall(params, requestId) {
       }
       case 'omp_ui_save_settings': {
         writeUserSettings(args?.patch || {});
+        drainSlotQueue();
         const snap = await buildSnapshot(false);
         return { content: [{ type: 'text', text: 'saved' }], structuredContent: snap };
       }
       case 'omp_ui_reset_settings': {
         resetUserSettings();
+        drainSlotQueue();
         const snap = await buildSnapshot(false);
         return { content: [{ type: 'text', text: 'reset' }], structuredContent: snap };
       }
@@ -856,7 +862,7 @@ async function handleCall(params, requestId) {
           content: [{ type: 'text', text: `${runs.length} runs` }],
           structuredContent: {
             runs,
-            pool: { active: activeSlots, max: getMaxConcurrent(), queued: slotQueue.length, hardCap: HARD_CAP_CONCURRENT },
+            pool: { active: activeSlots, max: getMaxConcurrent(), queued: slotQueue.length },
           },
         };
       }

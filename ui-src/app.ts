@@ -35,7 +35,7 @@ interface Snapshot {
   roles: Record<string, string>;
   providers: Array<{ id: string; authenticated: boolean; models: ModelItem[] }>;
   quota: { ok: boolean; configured?: boolean; keySource: string | null; error: string | null; windows: QuotaWindow[]; fetchedAt?: number };
-  pool: { active: number; max: number; queued: number; hardCap: number };
+  pool: { active: number; max: number; queued: number };
   runs: Array<any>;
 }
 
@@ -74,8 +74,8 @@ const I18N = {
       'workspace-write': '允许读写文件、运行 bash 命令与任务管理，不加载交互 ask',
       full: '完整继承本机 omp 默认工具与 MCP 配置',
     } as Record<string, string>,
-    lblConcurrent: '全局并发上限',
-    descConcurrent: '共享并发池保护 OpenCode Go 订阅防 429，超出自动排队',
+    lblConcurrent: '全局并发数',
+    descConcurrent: '同时运行的 omp 子代理数（默认 16，无上限限制，超出自动排队）',
     lblTimeout: '单任务超时',
     descTimeout: '总执行时间上限（10–1800 秒），超时清理整棵进程树',
     lblIdle: '空闲超时',
@@ -137,7 +137,7 @@ const I18N = {
       full: 'Inherits full local omp built-in tools and configured MCP servers',
     } as Record<string, string>,
     lblConcurrent: 'Max concurrency',
-    descConcurrent: 'Shared pool protecting OpenCode Go from 429 rate limits; excess queues automatically',
+    descConcurrent: 'Simultaneous omp workers (default 16, no hard upper cap; excess queues automatically)',
     lblTimeout: 'Timeout',
     descTimeout: 'Wall-clock limit per run (10–1800s); kills process tree on timeout',
     lblIdle: 'Idle timeout',
@@ -557,7 +557,7 @@ function renderEnvironment(snap: Snapshot) {
     <div class="kv-row"><dt>omp</dt><dd class="${snap.binary.ok ? 'is-ok' : 'is-warn'}">${esc(snap.binary.ok ? `v${snap.binary.version || '?'} · ${snap.binary.binPath}` : snap.binary.error)}</dd></div>
     <div class="kv-row"><dt>Agent Dir</dt><dd>${esc(snap.ompAgentDir)}</dd></div>
     <div class="kv-row"><dt>Settings</dt><dd>${esc(snap.settingsPath)}</dd></div>
-    <div class="kv-row"><dt>Pool</dt><dd>${snap.pool.active} / ${snap.pool.max} (cap ${snap.pool.hardCap})</dd></div>
+    <div class="kv-row"><dt>Pool</dt><dd>${snap.pool.active} / ${snap.pool.max}${snap.pool.queued ? ` (queued ${snap.pool.queued})` : ''}</dd></div>
   `;
 
   $('providers-tbody').innerHTML = snap.providers
@@ -777,7 +777,7 @@ function hydrateSettingsForm(snap: Snapshot) {
   renderModelPickerList();
   renderPermOptions();
   $<HTMLSelectElement>('default-thinking').value = snap.effective.defaultThinking || 'high';
-  $<HTMLInputElement>('max-concurrent').value = String(snap.effective.maxConcurrent || 4);
+  $<HTMLInputElement>('max-concurrent').value = String(snap.effective.maxConcurrent || 16);
   $<HTMLInputElement>('default-timeout').value = String(snap.effective.defaultTimeout || 900);
   $<HTMLInputElement>('idle-timeout').value = String(snap.effective.idleTimeout ?? 300);
   $<HTMLInputElement>('enable-extensions').checked = Boolean(snap.effective.enableExtensions);
