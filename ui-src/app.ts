@@ -217,6 +217,8 @@ let modelSearchQuery = '';
 let pollTimer: number | null = null;
 let pollInFlight = false;
 let detailPollTick = 0;
+let newRunSubmitting = false;
+let followupSubmitting = false;
 
 let inlineStatusTimer: number | null = null;
 let saveBtnTimer: number | null = null;
@@ -1335,10 +1337,12 @@ async function openDetail(runId: string) {
 }
 
 async function refreshDetail() {
-  if (!selectedRunId) return;
+  const targetId = selectedRunId;
+  if (!targetId) return;
   try {
-    const detail = await callTool<{ run: any; events: RawEvent[] }>('omp_ui_run_detail', { run_id: selectedRunId });
-    if (!detail?.run) return;
+    const detail = await callTool<{ run: any; events: RawEvent[] }>('omp_ui_run_detail', { run_id: targetId });
+    // Guard against stale async responses after the user switched to another run or went back
+    if (!detail?.run || selectedRunId !== targetId || detail.run.id !== targetId) return;
     const r = detail.run;
     currentDetailRun = r;
     const isLive = r.status === 'running' || r.status === 'queued';
@@ -1504,10 +1508,12 @@ $('new-run-cancel').onclick = () => {
 };
 
 async function submitNewRun() {
+  if (newRunSubmitting) return;
   const ta = $<HTMLTextAreaElement>('new-run-task');
   const task = ta.value.trim();
   if (!task) return;
   const btn = $<HTMLButtonElement>('new-run-submit');
+  newRunSubmitting = true;
   btn.disabled = true;
   try {
     const res = await callTool<{ run_id: string }>('omp_ui_run_send', {
@@ -1523,6 +1529,7 @@ async function submitNewRun() {
   } catch (err: any) {
     showInlineError(err?.message || String(err));
   } finally {
+    newRunSubmitting = false;
     btn.disabled = false;
   }
 }
@@ -1568,11 +1575,13 @@ $('detail-resume-btn').onclick = async () => {
 };
 
 async function submitFollowup() {
+  if (followupSubmitting) return;
   const input = $<HTMLTextAreaElement>('followup-input');
   const task = input.value.trim();
   if (!task || !currentDetailRun) return;
   if (currentDetailRun.status === 'running' || currentDetailRun.status === 'queued') return;
   const btn = $<HTMLButtonElement>('followup-send-btn');
+  followupSubmitting = true;
   btn.disabled = true;
   try {
     await callTool<{ run_id: string }>('omp_ui_run_send', {
@@ -1590,6 +1599,7 @@ async function submitFollowup() {
   } catch (err: any) {
     showInlineError(err?.message || String(err));
   } finally {
+    followupSubmitting = false;
     btn.disabled = false;
   }
 }

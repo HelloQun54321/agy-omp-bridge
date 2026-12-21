@@ -138,13 +138,6 @@ function notifyProgress(progressToken, progress, message, total = null) {
   });
 }
 
-function shortModelName(model) {
-  if (!model) return 'omp';
-  const s = String(model);
-  const idx = s.indexOf('/');
-  return idx >= 0 ? s.slice(idx + 1) : s;
-}
-
 function shortProgressTarget(raw, cwd) {
   if (!raw) return '';
   let s = String(raw).replace(/\s+/g, ' ').trim();
@@ -162,16 +155,15 @@ function fmtElapsedWholeSec(startedAt) {
   return `${Math.max(1, Math.floor((Date.now() - startedAt) / 1000))}s`;
 }
 
-// Fast-start, slow-asymptote progress curve in [2, 95] until actual completion hits 100
-function easedRunProgress(startedAt, toolCount = 0) {
-  const elapsedSec = Math.max(0, (Date.now() - startedAt) / 1000);
-  const timePart = 90 * (1 - Math.exp(-elapsedSec / 16));
-  const stepBoost = Math.min(6, toolCount * 0.6);
-  return Math.min(95, Math.max(2, Math.round(timePart + stepBoost)));
+function logErr(line) {
+  process.stderr.write(`[omp-bridge] ${sanitizeError(line, cachedSecrets)}\n`);
 }
 
-function logErr(line) {
-  process.stderr.write(`[omp-bridge] ${line}\n`);
+let cachedSecrets = [];
+function refreshSecretsFromCatalog(catalog) {
+  if (catalog && Array.isArray(catalog.secrets)) {
+    cachedSecrets = catalog.secrets;
+  }
 }
 
 // ---------- Tool definitions ----------
@@ -411,6 +403,7 @@ function buildToolsList() {
 function resolveRunConfig(args, { isUi = false } = {}) {
   const { effective } = resolveEffectiveSettings();
   const catalog = loadOmpCatalog();
+  refreshSecretsFromCatalog(catalog);
   const bin = getOmpBinInfo();
   if (!bin.ok) throw new Error(bin.error);
 
@@ -468,7 +461,7 @@ function resolveRunConfig(args, { isUi = false } = {}) {
   };
 }
 
-function executeManagedRun(args, { source = 'omp_run', requestId = null, progressToken = null, onBatchProgress = null, appendToRunId = null } = {}) {
+function executeManagedRun(args, { source = 'omp_run', requestId = null, onBatchProgress = null, appendToRunId = null } = {}) {
   const cfg = resolveRunConfig(args, { isUi: source === 'sidebar_ui' });
   const fp = fingerprint(cfg.task, cfg.cwd, cfg.model);
 
@@ -519,31 +512,6 @@ function executeManagedRun(args, { source = 'omp_run', requestId = null, progres
   let handle = null;
   let cancelQueueWait = null;
   let preCancelled = false;
-  let latestToolCount = 0;
-  let latestAction = '';
-  let lastEmittedPct = -1;
-  let lastEmittedText = '';
-  const runStartedAt = Date.now();
-
-  const buildLiveMessage = () => {
-    const sec = fmtElapsedWholeSec(runStartedAt);
-    if (latestAction) {
-      return `› ${latestAction} · ${latestToolCount} 步 · ${sec}`;
-    }
-    return `› ${shortModelName(cfg.model)} · ${sec}`;
-  };
-
-  const emitProgress = (msg, pctOverride = null) => {
-    const pct = pctOverride !== null ? pctOverride : easedRunProgress(runStartedAt, latestToolCount);
-    if (pct === lastEmittedPct && msg === lastEmittedText) return;
-    lastEmittedPct = pct;
-    lastEmittedText = msg;
-    if (onBatchProgress) {
-      onBatchProgress({ runId, message: msg, pct });
-    } else if (progressToken !== null && progressToken !== undefined) {
-      notifyProgress(progressToken, pct, msg, 100);
-    }
-  };
 
   const cancel = () => {
     preCancelled = true;
@@ -554,11 +522,7 @@ function executeManagedRun(args, { source = 'omp_run', requestId = null, progres
 
   const promise = (async () => {
     let slotAcquired = false;
-    let ticker = null;
     try {
-      if (activeSlots >= getMaxConcurrent()) {
-        emitProgress(`◌ 排队中（${activeSlots} 运行 · ${slotQueue.length + 1} 等待）`, 1);
-      }
       const waitHandle = acquireSlot();
       cancelQueueWait = waitHandle.cancelWait;
       slotAcquired = await waitHandle.promise;
@@ -583,25 +547,15 @@ function executeManagedRun(args, { source = 'omp_run', requestId = null, progres
       }
 
       runStore.update(runId, { status: 'running', startedAt: Date.now() });
-      emitProgress(`› ${shortModelName(cfg.model)} · 1s`, 3);
-
-      // Smooth 500ms asymptotic progress pulse (only sends when pct or message changes)
-      ticker = setInterval(() => {
-        emitProgress(buildLiveMessage());
-      }, 500);
 
       handle = spawnOmpRun({
         ...cfg,
         runId,
         onProgress: (info) => {
-          if (info && typeof info === 'object') {
-            latestToolCount = info.toolCount || latestToolCount + 1;
+          if (onBatchProgress && info && typeof info === 'object') {
             const target = shortProgressTarget(info.target, cfg.cwd);
-            latestAction = target ? `${info.tool} ${target}` : info.tool;
-            emitProgress(buildLiveMessage());
-          } else if (typeof info === 'string' && info.trim()) {
-            latestAction = info.trim();
-            emitProgress(buildLiveMessage());
+            const action = target ? `${info.tool} ${target}` : info.tool;
+            onBatchProgress(action);
           }
         },
         onEvent: (ev) => {
@@ -613,9 +567,6 @@ function executeManagedRun(args, { source = 'omp_run', requestId = null, progres
       });
 
       const result = await handle.promise;
-      if (result.ok) {
-        emitProgress(`✓ ${shortModelName(result.model || cfg.model)} · ${fmtElapsedWholeSec(runStartedAt)}`, 100);
-      }
       runStore.update(runId, {
         status: result.ok ? 'completed' : result.terminationReason === 'cancelled' ? 'cancelled' : 'error',
         endedAt: Date.now(),
@@ -631,7 +582,6 @@ function executeManagedRun(args, { source = 'omp_run', requestId = null, progres
       runStore.flushEvents(runId);
       return result;
     } finally {
-      if (ticker) clearInterval(ticker);
       activeHandles.delete(runId);
       if (cfg.sessionId) lockedSessions.delete(cfg.sessionId);
       lockedFingerprints.delete(fp);
@@ -718,11 +668,10 @@ async function handleListModels(args) {
   };
 }
 
-async function handleRun(args, requestId, meta) {
+async function handleRun(args, requestId) {
   const { promise } = executeManagedRun(args, {
     source: 'omp_run',
     requestId,
-    progressToken: meta?.progressToken ?? null,
   });
   const res = await promise;
   return {
@@ -739,21 +688,11 @@ async function handleRunParallel(args, requestId, meta) {
   const total = items.length;
   const progressToken = meta?.progressToken ?? null;
   let doneCount = 0;
-  const childPcts = new Map();
-  let lastBatchPct = -1;
-  let lastBatchMsg = '';
 
-  const emitBatch = ({ runId: cid, message, pct }) => {
+  // Report only exact completed count (no fake/estimated percentages)
+  const emitDone = (label, ok) => {
     if (progressToken === null || progressToken === undefined) return;
-    if (cid) childPcts.set(cid, pct);
-    let sum = 0;
-    for (const v of childPcts.values()) sum += v;
-    const aggPct = doneCount >= total ? 100 : Math.min(97, Math.max(2, Math.round(sum / total)));
-    const fullMsg = `[${doneCount}/${total}] ${message}`;
-    if (aggPct === lastBatchPct && fullMsg === lastBatchMsg) return;
-    lastBatchPct = aggPct;
-    lastBatchMsg = fullMsg;
-    notifyProgress(progressToken, aggPct, fullMsg, 100);
+    notifyProgress(progressToken, doneCount, `[${doneCount}/${total}] ${ok ? '✓' : '✕'} ${label}`, total);
   };
 
   const runs = items.map((item, idx) => {
@@ -769,20 +708,16 @@ async function handleRunParallel(args, requestId, meta) {
       const started = executeManagedRun(merged, {
         source: 'omp_run_parallel',
         requestId,
-        onBatchProgress: emitBatch,
       });
       const tracked = started.promise.then((res) => {
         doneCount += 1;
-        emitBatch({
-          runId: started.runId,
-          message: res.ok ? `✓ ${label}` : `✕ ${label}`,
-          pct: 100,
-        });
+        emitDone(label, res.ok);
         return res;
       });
       return { label, promise: tracked };
     } catch (err) {
       doneCount += 1;
+      emitDone(label, false);
       return {
         label,
         promise: Promise.resolve({
@@ -873,17 +808,21 @@ async function handleWait(args, _requestId, meta) {
     );
   }, 5_000);
 
+  let waitTimer = null;
   try {
     const allDone = Promise.all(jobs.map((j) => j.promise));
     if (waitMs > 0) {
       await Promise.race([
         allDone,
-        new Promise((resolve) => setTimeout(resolve, waitMs)),
+        new Promise((resolve) => {
+          waitTimer = setTimeout(resolve, waitMs);
+        }),
       ]);
     } else {
       await allDone;
     }
   } finally {
+    if (waitTimer) clearTimeout(waitTimer);
     clearInterval(hb);
   }
 
@@ -960,6 +899,7 @@ async function handleUiOpenPanel() {
 }
 
 async function handleUiRunSend(args) {
+  pruneFinishedBackgroundJobs();
   const appendToRunId = typeof args?.run_id === 'string' && args.run_id.trim() ? args.run_id.trim() : null;
   const started = executeManagedRun(args, { source: 'sidebar_ui', appendToRunId });
   const jobId = started.runId;
@@ -1046,7 +986,7 @@ async function handleCall(params, requestId) {
         throw new Error(`Unknown tool: ${name}`);
     }
   } catch (err) {
-    const safeMsg = sanitizeError(err?.message || String(err));
+    const safeMsg = sanitizeError(err?.message || String(err), cachedSecrets);
     return {
       isError: true,
       content: [{ type: 'text', text: safeMsg }],
@@ -1150,7 +1090,7 @@ async function onLine(line) {
         replyError(id, -32601, `Method not found: ${method}`);
     }
   } catch (err) {
-    replyError(id, -32603, sanitizeError(err?.message || String(err)));
+    replyError(id, -32603, sanitizeError(err?.message || String(err), cachedSecrets));
   }
 }
 
