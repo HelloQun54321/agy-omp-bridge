@@ -110,6 +110,7 @@ const I18N = {
     stepsLive: (n: number) => `正在执行（${n} 步）`,
     toolInput: '输入',
     toolOutput: '输出',
+    runningSlots: (a: number, q: number) => (q > 0 ? `${a} 运行中 · ${q} 排队` : `${a} 运行中`),
     modelHeading: '模型与执行',
     lblDefaultModel: '默认模型',
     autoModel: '自动（config.yml）',
@@ -165,6 +166,7 @@ const I18N = {
     stepsLive: (n: number) => `Working (${n} steps)`,
     toolInput: 'Input',
     toolOutput: 'Output',
+    runningSlots: (a: number, q: number) => (q > 0 ? `${a} running · ${q} queued` : `${a} running`),
     modelHeading: 'Model & Execution',
     lblDefaultModel: 'Model',
     autoModel: 'Auto (config.yml)',
@@ -750,7 +752,7 @@ function populateNewRunModels(snap: Snapshot) {
 function renderEnvironment(snap: Snapshot) {
   const L = t();
   const pill = $('health-summary-pill');
-  pill.textContent = snap.binary.ok ? `omp v${snap.binary.version || '?'}` : 'omp not found';
+  pill.textContent = snap.binary.ok ? '' : 'omp not found';
   pill.classList.toggle('is-warn', !snap.binary.ok);
 
   $('health-grid').innerHTML = `
@@ -782,8 +784,9 @@ function updatePoolAndBadge(runs: any[], pool: Snapshot['pool']) {
   badge.hidden = runningCount === 0;
 
   const pill = $('slots-pill');
-  pill.textContent = `${pool.active}/${pool.max}${pool.queued ? ` (+${pool.queued})` : ''}`;
-  pill.classList.toggle('has-active', pool.active > 0 || pool.queued > 0);
+  const busy = pool.active > 0 || pool.queued > 0;
+  pill.textContent = busy ? t().runningSlots(pool.active, pool.queued) : '';
+  pill.classList.toggle('has-active', busy);
 }
 
 function renderRunsList(runs: any[]) {

@@ -768,6 +768,7 @@ html, body {
 .msg-user:first-child { margin-top: 0; }
 
 .msg-assistant {
+  flex-shrink: 0;
   align-self: stretch;
   padding: 0 2px 4px;
   color: var(--fg-primary);
@@ -816,10 +817,35 @@ html, body {
 .msg-assistant pre code { padding: 0; background: transparent; font-size: 12px; line-height: 1.55; }
 .msg-assistant a { color: var(--accent); text-decoration: none; }
 .msg-assistant a:hover { text-decoration: underline; }
-.md-table-wrap { width: 100%; overflow-x: auto; margin: 8px 0 10px; }
-.msg-assistant table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
-.msg-assistant th, .msg-assistant td { border: 1px solid var(--border-subtle); padding: 6px 10px; text-align: left; }
-.msg-assistant th { background: var(--bg-subtle); font-weight: 600; white-space: nowrap; }
+.md-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  margin: 10px 0 12px;
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius);
+}
+.msg-assistant table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: 12.5px;
+}
+.msg-assistant th,
+.msg-assistant td {
+  border-right: 1px solid var(--border-subtle);
+  border-bottom: 1px solid var(--border-subtle);
+  padding: 7px 10px;
+  text-align: left;
+  vertical-align: top;
+}
+.msg-assistant th:last-child,
+.msg-assistant td:last-child { border-right: 0; }
+.msg-assistant tbody tr:last-child td { border-bottom: 0; }
+.msg-assistant th {
+  background: var(--bg-subtle);
+  font-weight: 600;
+  white-space: nowrap;
+}
 
 /* Collapsible steps, thinking & tool calls — AGY style:
    muted one-line "已运行 xxx ›" rows, indented children without guide
@@ -1733,10 +1759,10 @@ input[type="checkbox"][switch]:disabled { opacity: 0.45; cursor: not-allowed; }
   overflow-x: auto;
   border-top: 1px solid var(--border-subtle);
 }
-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
-th, td { text-align: start; padding: 8px 14px; border-bottom: 1px solid var(--border-subtle); }
-tbody tr:last-child td { border-bottom: 0; }
-th { font-weight: 500; color: var(--fg-muted); font-size: 12px; }
+.table-wrap table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+.table-wrap th, .table-wrap td { text-align: start; padding: 8px 14px; border-bottom: 1px solid var(--border-subtle); }
+.table-wrap tbody tr:last-child td { border-bottom: 0; }
+.table-wrap th { font-weight: 500; color: var(--fg-muted); font-size: 12px; }
 
 .inline-alert {
   margin: 0;
