@@ -816,7 +816,7 @@ function renderRunsList(runs: any[]) {
             <span class="agent-row-title">${esc(r.task)}</span>
           </div>
           <div class="agent-row-right">
-            <span class="agent-row-time">${esc(fmtRelTime(r.createdAt))}</span>
+            <span class="agent-row-time">${esc(fmtRelTime(r.updatedAt || r.createdAt))}</span>
           </div>
         </div>
         ${preview ? `<div class="agent-row-preview ${r.error ? 'is-error' : ''}">${esc(preview.slice(0, 140))}</div>` : ''}
@@ -860,21 +860,30 @@ function renderRunsList(runs: any[]) {
 
 function buildDetailSegments(r: any, rawEvents: RawEvent[]): RenderSegment[] {
   const isLive = r.status === 'running' || r.status === 'queued';
-  const segments: RenderSegment[] = [{ key: 'user-0', kind: 'user', text: String(r.task || '') }];
+  const segments: RenderSegment[] = [];
 
-  // Pass 1: Normalize legacy unmerged tool_result / tool_error into matching tool items
+  // Pass 1: Normalize events chronologically (including multi-turn `user` messages & legacy unmerged tool results)
   const normalized: Array<
+    | { kind: 'user'; key: string; text: string }
     | { kind: 'thinking'; key: string; text: string }
     | { kind: 'tool'; key: string; title: string; summary: string; input: string; result: string; isError: boolean; running: boolean }
     | { kind: 'text'; key: string; text: string }
   > = [];
+
+  const hasExplicitUser = rawEvents.some((e) => e && e.kind === 'user');
+  if (!hasExplicitUser && r.task) {
+    normalized.push({ kind: 'user', key: 'user-initial', text: String(r.task) });
+  }
 
   for (let idx = 0; idx < rawEvents.length; idx++) {
     const ev = rawEvents[idx];
     if (!ev) continue;
     const evKey = ev.id || `ev-${idx}`;
 
-    if (ev.kind === 'thinking') {
+    if (ev.kind === 'user') {
+      const txt = String(ev.text || '').trim();
+      if (txt) normalized.push({ kind: 'user', key: `user-${evKey}`, text: txt });
+    } else if (ev.kind === 'thinking') {
       const txt = String(ev.text || '');
       if (!txt.trim()) continue;
       const prev = normalized[normalized.length - 1];
@@ -896,7 +905,6 @@ function buildDetailSegments(r: any, rawEvents: RawEvent[]): RenderSegment[] {
         running: ev.status === 'running' && !hasResult && isLive,
       });
     } else if (ev.kind === 'tool_result' || ev.kind === 'tool_error') {
-      // Legacy run log fallback: merge into nearest preceding tool without result
       let merged = false;
       for (let j = normalized.length - 1; j >= 0; j--) {
         const cand = normalized[j];
@@ -932,7 +940,7 @@ function buildDetailSegments(r: any, rawEvents: RawEvent[]): RenderSegment[] {
     }
   }
 
-  // Pass 2: Group consecutive thinking/tool items into clean chronological step-groups
+  // Pass 2: Group consecutive thinking/tool items between user/assistant turns
   let stepGroupIdx = 0;
   let assistantIdx = 0;
   let pendingSteps: StepItem[] = [];
@@ -947,7 +955,10 @@ function buildDetailSegments(r: any, rawEvents: RawEvent[]): RenderSegment[] {
   for (let i = 0; i < normalized.length; i++) {
     const item = normalized[i];
     const isLast = i === normalized.length - 1;
-    if (item.kind === 'thinking') {
+    if (item.kind === 'user') {
+      flushSteps(false);
+      segments.push({ key: item.key, kind: 'user', text: item.text });
+    } else if (item.kind === 'thinking') {
       pendingSteps.push({
         key: item.key,
         kind: 'thinking',
@@ -977,17 +988,24 @@ function buildDetailSegments(r: any, rawEvents: RawEvent[]): RenderSegment[] {
   }
   flushSteps(isLive);
 
-  // If completed with a final answer that wasn't already mirrored as the final assistant segment
+  // Fallback for latest turn final answer when completed and not yet present after last user message
   if (!isLive && r.answer) {
+    let lastUserIdx = -1;
+    for (let i = segments.length - 1; i >= 0; i--) {
+      if (segments[i].kind === 'user') {
+        lastUserIdx = i;
+        break;
+      }
+    }
     const lastSeg = segments[segments.length - 1];
-    if (lastSeg && lastSeg.kind === 'assistant') {
+    if (lastSeg && lastSeg.kind === 'assistant' && segments.length - 1 > lastUserIdx) {
       if (r.answer.length > lastSeg.text.length) {
         lastSeg.text = r.answer;
       }
       lastSeg.isStreaming = false;
     } else {
       segments.push({
-        key: `assistant-final`,
+        key: `assistant-final-${lastUserIdx}`,
         kind: 'assistant',
         text: String(r.answer),
         isStreaming: false,
@@ -1534,8 +1552,9 @@ async function submitFollowup() {
   const btn = $<HTMLButtonElement>('followup-send-btn');
   btn.disabled = true;
   try {
-    const res = await callTool<{ run_id: string }>('omp_ui_run_send', {
+    await callTool<{ run_id: string }>('omp_ui_run_send', {
       task,
+      run_id: currentDetailRun.id,
       cwd: currentDetailRun.cwd || undefined,
       model: currentDetailRun.model && !String(currentDetailRun.model).startsWith('(') ? currentDetailRun.model : undefined,
       thinking: currentDetailRun.thinking || undefined,
@@ -1543,8 +1562,8 @@ async function submitFollowup() {
       session_id: currentDetailRun.sessionId || undefined,
     });
     input.value = '';
-    await pollTick(false);
-    await openDetail(res.run_id);
+    await refreshDetail();
+    scheduleNextPoll();
   } catch (err: any) {
     showInlineError(err?.message || String(err));
   } finally {

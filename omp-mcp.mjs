@@ -340,6 +340,7 @@ function buildToolsList() {
           thinking: { type: 'string' },
           permission_mode: { type: 'string' },
           session_id: { type: 'string' },
+          run_id: { type: 'string' },
         },
         required: ['task'],
       },
@@ -410,7 +411,7 @@ function resolveRunConfig(args, { isUi = false } = {}) {
   };
 }
 
-function executeManagedRun(args, { source = 'omp_run', requestId = null, progressToken = null } = {}) {
+function executeManagedRun(args, { source = 'omp_run', requestId = null, progressToken = null, appendToRunId = null } = {}) {
   const cfg = resolveRunConfig(args, { isUi: source === 'sidebar_ui' });
   const fp = fingerprint(cfg.task, cfg.cwd, cfg.model);
 
@@ -421,21 +422,42 @@ function executeManagedRun(args, { source = 'omp_run', requestId = null, progres
     throw new Error('An identical (task, cwd, model) run is already in progress. Wait for it to finish before re-submitting.');
   }
 
-  const runId = makeId('run');
+  // Reuse an existing conversation record when following up from UI or resuming the same session_id
+  let existingRun = null;
+  if (appendToRunId) {
+    existingRun = runStore.runs.get(appendToRunId) || null;
+  } else if (cfg.sessionId) {
+    existingRun = runStore.findBySessionId(cfg.sessionId);
+  }
+  if (existingRun && (existingRun.status === 'running' || existingRun.status === 'queued' || activeHandles.has(existingRun.id))) {
+    throw new Error('This conversation already has an active turn running.');
+  }
+
+  const runId = existingRun ? existingRun.id : makeId('run');
   if (cfg.sessionId) lockedSessions.add(cfg.sessionId);
   lockedFingerprints.add(fp);
 
-  runStore.create({
-    id: runId,
-    source,
-    status: 'queued',
-    task: cfg.task,
-    cwd: cfg.cwd,
-    model: cfg.model || '(omp default)',
-    thinking: cfg.thinking,
-    permissionMode: cfg.permissionMode,
-    sessionId: cfg.sessionId,
-  });
+  if (existingRun) {
+    runStore.beginTurn(runId, {
+      status: 'queued',
+      task: cfg.task,
+      model: cfg.model || existingRun.model || '(omp default)',
+      thinking: cfg.thinking,
+      permissionMode: cfg.permissionMode,
+    });
+  } else {
+    runStore.create({
+      id: runId,
+      source,
+      status: 'queued',
+      task: cfg.task,
+      cwd: cfg.cwd,
+      model: cfg.model || '(omp default)',
+      thinking: cfg.thinking,
+      permissionMode: cfg.permissionMode,
+      sessionId: cfg.sessionId,
+    });
+  }
 
   let handle = null;
   let preCancelled = false;
@@ -806,7 +828,8 @@ async function handleUiOpenPanel() {
 }
 
 async function handleUiRunSend(args) {
-  const started = executeManagedRun(args, { source: 'sidebar_ui' });
+  const appendToRunId = typeof args?.run_id === 'string' && args.run_id.trim() ? args.run_id.trim() : null;
+  const started = executeManagedRun(args, { source: 'sidebar_ui', appendToRunId });
   const jobId = started.runId;
   const job = { id: jobId, runId: jobId, promise: started.promise, done: false, result: null, createdAt: Date.now() };
   backgroundJobs.set(jobId, job);
