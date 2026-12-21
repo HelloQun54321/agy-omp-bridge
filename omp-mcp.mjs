@@ -158,8 +158,16 @@ function shortProgressTarget(raw, cwd) {
   return s.length > 48 ? `${s.slice(0, 47)}…` : s;
 }
 
-function fmtElapsedSec(startedAt) {
-  return `${Math.max(0.1, (Date.now() - startedAt) / 1000).toFixed(1)}s`;
+function fmtElapsedWholeSec(startedAt) {
+  return `${Math.max(1, Math.floor((Date.now() - startedAt) / 1000))}s`;
+}
+
+// Fast-start, slow-asymptote progress curve in [2, 95] until actual completion hits 100
+function easedRunProgress(startedAt, toolCount = 0) {
+  const elapsedSec = Math.max(0, (Date.now() - startedAt) / 1000);
+  const timePart = 90 * (1 - Math.exp(-elapsedSec / 16));
+  const stepBoost = Math.min(6, toolCount * 0.6);
+  return Math.min(95, Math.max(2, Math.round(timePart + stepBoost)));
 }
 
 function logErr(line) {
@@ -511,15 +519,29 @@ function executeManagedRun(args, { source = 'omp_run', requestId = null, progres
   let handle = null;
   let cancelQueueWait = null;
   let preCancelled = false;
-  let progressStep = 0;
   let latestToolCount = 0;
+  let latestAction = '';
+  let lastEmittedPct = -1;
+  let lastEmittedText = '';
   const runStartedAt = Date.now();
 
-  const emitProgress = (msg) => {
+  const buildLiveMessage = () => {
+    const sec = fmtElapsedWholeSec(runStartedAt);
+    if (latestAction) {
+      return `› ${latestAction} · ${latestToolCount} 步 · ${sec}`;
+    }
+    return `› ${shortModelName(cfg.model)} · ${sec}`;
+  };
+
+  const emitProgress = (msg, pctOverride = null) => {
+    const pct = pctOverride !== null ? pctOverride : easedRunProgress(runStartedAt, latestToolCount);
+    if (pct === lastEmittedPct && msg === lastEmittedText) return;
+    lastEmittedPct = pct;
+    lastEmittedText = msg;
     if (onBatchProgress) {
-      onBatchProgress(msg);
+      onBatchProgress({ runId, message: msg, pct });
     } else if (progressToken !== null && progressToken !== undefined) {
-      notifyProgress(progressToken, ++progressStep, msg);
+      notifyProgress(progressToken, pct, msg, 100);
     }
   };
 
@@ -532,10 +554,10 @@ function executeManagedRun(args, { source = 'omp_run', requestId = null, progres
 
   const promise = (async () => {
     let slotAcquired = false;
-    let heartbeat = null;
+    let ticker = null;
     try {
       if (activeSlots >= getMaxConcurrent()) {
-        emitProgress(`◌ 排队中（${activeSlots} 运行 · ${slotQueue.length + 1} 等待）`);
+        emitProgress(`◌ 排队中（${activeSlots} 运行 · ${slotQueue.length + 1} 等待）`, 1);
       }
       const waitHandle = acquireSlot();
       cancelQueueWait = waitHandle.cancelWait;
@@ -561,13 +583,12 @@ function executeManagedRun(args, { source = 'omp_run', requestId = null, progres
       }
 
       runStore.update(runId, { status: 'running', startedAt: Date.now() });
-      emitProgress(`▸ ${shortModelName(cfg.model)} · 启动中`);
+      emitProgress(`› ${shortModelName(cfg.model)} · 1s`, 3);
 
-      heartbeat = setInterval(() => {
-        const stepPart = latestToolCount > 0 ? ` · ${latestToolCount} 步` : '';
-        const phase = latestToolCount > 0 ? '执行中' : '思考中';
-        emitProgress(`▸ ${phase}${stepPart} · ${fmtElapsedSec(runStartedAt)}`);
-      }, 15_000);
+      // Smooth 500ms asymptotic progress pulse (only sends when pct or message changes)
+      ticker = setInterval(() => {
+        emitProgress(buildLiveMessage());
+      }, 500);
 
       handle = spawnOmpRun({
         ...cfg,
@@ -576,10 +597,11 @@ function executeManagedRun(args, { source = 'omp_run', requestId = null, progres
           if (info && typeof info === 'object') {
             latestToolCount = info.toolCount || latestToolCount + 1;
             const target = shortProgressTarget(info.target, cfg.cwd);
-            const action = target ? `${info.tool} ${target}` : info.tool;
-            emitProgress(`▸ ${action} · ${latestToolCount} 步 · ${fmtElapsedSec(runStartedAt)}`);
+            latestAction = target ? `${info.tool} ${target}` : info.tool;
+            emitProgress(buildLiveMessage());
           } else if (typeof info === 'string' && info.trim()) {
-            emitProgress(`▸ ${info.trim()} · ${fmtElapsedSec(runStartedAt)}`);
+            latestAction = info.trim();
+            emitProgress(buildLiveMessage());
           }
         },
         onEvent: (ev) => {
@@ -591,6 +613,9 @@ function executeManagedRun(args, { source = 'omp_run', requestId = null, progres
       });
 
       const result = await handle.promise;
+      if (result.ok) {
+        emitProgress(`✓ ${shortModelName(result.model || cfg.model)} · ${fmtElapsedWholeSec(runStartedAt)}`, 100);
+      }
       runStore.update(runId, {
         status: result.ok ? 'completed' : result.terminationReason === 'cancelled' ? 'cancelled' : 'error',
         endedAt: Date.now(),
@@ -606,7 +631,7 @@ function executeManagedRun(args, { source = 'omp_run', requestId = null, progres
       runStore.flushEvents(runId);
       return result;
     } finally {
-      if (heartbeat) clearInterval(heartbeat);
+      if (ticker) clearInterval(ticker);
       activeHandles.delete(runId);
       if (cfg.sessionId) lockedSessions.delete(cfg.sessionId);
       lockedFingerprints.delete(fp);
@@ -714,14 +739,21 @@ async function handleRunParallel(args, requestId, meta) {
   const total = items.length;
   const progressToken = meta?.progressToken ?? null;
   let doneCount = 0;
-  let subStep = 0;
+  const childPcts = new Map();
+  let lastBatchPct = -1;
+  let lastBatchMsg = '';
 
-  const emitBatch = (detailMsg) => {
+  const emitBatch = ({ runId: cid, message, pct }) => {
     if (progressToken === null || progressToken === undefined) return;
-    subStep += 1;
-    // Smooth fractional progress between completed tasks while strictly staying below total until all finish
-    const frac = doneCount < total ? Math.min(total - 0.05, doneCount + Math.min(0.85, subStep * 0.06)) : total;
-    notifyProgress(progressToken, Number(frac.toFixed(2)), `[${doneCount}/${total}] ${detailMsg}`, total);
+    if (cid) childPcts.set(cid, pct);
+    let sum = 0;
+    for (const v of childPcts.values()) sum += v;
+    const aggPct = doneCount >= total ? 100 : Math.min(97, Math.max(2, Math.round(sum / total)));
+    const fullMsg = `[${doneCount}/${total}] ${message}`;
+    if (aggPct === lastBatchPct && fullMsg === lastBatchMsg) return;
+    lastBatchPct = aggPct;
+    lastBatchMsg = fullMsg;
+    notifyProgress(progressToken, aggPct, fullMsg, 100);
   };
 
   const runs = items.map((item, idx) => {
@@ -741,7 +773,11 @@ async function handleRunParallel(args, requestId, meta) {
       });
       const tracked = started.promise.then((res) => {
         doneCount += 1;
-        emitBatch(res.ok ? `✓ ${label} 完成` : `✕ ${label} 结束`);
+        emitBatch({
+          runId: started.runId,
+          message: res.ok ? `✓ ${label}` : `✕ ${label}`,
+          pct: 100,
+        });
         return res;
       });
       return { label, promise: tracked };
@@ -832,10 +868,10 @@ async function handleWait(args, _requestId, meta) {
     notifyProgress(
       meta?.progressToken,
       doneCount,
-      `[${doneCount}/${jobs.length}] ▸ 等待子代理 · ${fmtElapsedSec(waitStartedAt)}`,
+      `[${doneCount}/${jobs.length}] › 等待子代理 · ${fmtElapsedWholeSec(waitStartedAt)}`,
       jobs.length
     );
-  }, 10_000);
+  }, 5_000);
 
   try {
     const allDone = Promise.all(jobs.map((j) => j.promise));

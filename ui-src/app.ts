@@ -1317,6 +1317,7 @@ function showListView() {
   currentDetailRun = null;
   lastDetailRunId = null;
   lastDetailSig = '';
+  document.querySelector('.detail-header')?.classList.remove('is-live');
   $('main-topbar').hidden = false;
   $('agents-list-view').hidden = false;
   $('agent-detail-view').hidden = true;
@@ -1343,6 +1344,7 @@ async function refreshDetail() {
     const isLive = r.status === 'running' || r.status === 'queued';
 
     $('detail-status-dot').className = `status-dot ${statusClass(r.status)}`;
+    document.querySelector('.detail-header')?.classList.toggle('is-live', isLive);
     $('detail-title').textContent = r.task;
     const meta = [shortModel(r.model), r.thinking ? `${r.thinking}` : null, fmtDur(r.durationMs)].filter(Boolean).join(' · ');
     $('detail-meta').textContent = meta;

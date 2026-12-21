@@ -605,9 +605,9 @@ html, body {
 }
 
 .status-dot.is-running {
-  background: var(--accent);
+  background: #ffdca6;
   opacity: 1;
-  box-shadow: 0 0 0 3px var(--accent-soft);
+  box-shadow: 0 0 6px rgba(255, 162, 62, 0.85), 0 0 0 3px var(--accent-soft);
   animation: dsh-pulse 1.6s ease-in-out infinite;
 }
 
@@ -697,6 +697,7 @@ html, body {
 }
 
 .detail-header {
+  position: relative;
   flex-shrink: 0;
   height: 46px;
   padding: 0 var(--gutter);
@@ -704,6 +705,53 @@ html, body {
   background: var(--bg-primary);
   display: flex;
   align-items: center;
+  overflow: hidden;
+}
+
+/* Fast-out, slow-tail Nixie filament arc along the 1px header divider (zero layout shift) */
+.detail-header::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  height: 2px;
+  width: 28%;
+  border-radius: 999px;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(208, 58, 12, 0.28) 26%,
+    rgba(255, 138, 36, 0.9) 74%,
+    #ffebd0 92%,
+    transparent 100%
+  );
+  box-shadow:
+    0 0 7px rgba(255, 142, 38, 0.72),
+    0 0 16px rgba(220, 62, 12, 0.34);
+  opacity: 0;
+  pointer-events: none;
+  transform: translateX(-110%);
+}
+
+.detail-header.is-live::after {
+  animation: nixie-arc-sweep 2.1s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+
+@keyframes nixie-arc-sweep {
+  0% {
+    transform: translateX(-110%);
+    opacity: 0;
+  }
+  10% {
+    opacity: 1;
+  }
+  78% {
+    opacity: 0.88;
+  }
+  100% {
+    transform: translateX(390%);
+    opacity: 0;
+  }
 }
 
 .detail-topbar {
