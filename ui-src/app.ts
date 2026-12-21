@@ -1273,15 +1273,19 @@ function renderDetailIncremental(r: any, events: RawEvent[]) {
     }
   }
 
-  for (const seg of segments) {
+  for (let idx = 0; idx < segments.length; idx++) {
+    const seg = segments[idx];
     const prev = prevByKey.get(seg.key);
-    const existingEl = segmentElMap.get(seg.key);
-    if (!existingEl) {
-      const created = createSegmentEl(seg);
-      segmentElMap.set(seg.key, created);
-      msgBox.appendChild(created);
+    let el = segmentElMap.get(seg.key);
+    if (!el) {
+      el = createSegmentEl(seg);
+      segmentElMap.set(seg.key, el);
     } else if (!prev || segmentSignature(prev) !== segmentSignature(seg)) {
-      patchSegmentEl(existingEl, seg);
+      patchSegmentEl(el, seg);
+    }
+    const currentAtIdx = msgBox.children[idx] || null;
+    if (el !== currentAtIdx) {
+      msgBox.insertBefore(el, currentAtIdx);
     }
   }
 
