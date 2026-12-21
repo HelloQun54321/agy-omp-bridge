@@ -294,13 +294,17 @@ html, body {
 .btn-save:hover:not([disabled]) { background: var(--accent-hover); }
 .btn-save[disabled] { opacity: 0.45; cursor: not-allowed; }
 
-/* ---------- Loading / banners ---------- */
+/* ---------- Loading bar (zero layout shift) ---------- */
 
 .loading-bar {
-  flex-shrink: 0;
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 40;
   height: 2px;
   overflow: hidden;
-  position: relative;
+  pointer-events: none;
 }
 .loading-bar progress {
   appearance: none;
@@ -314,17 +318,8 @@ html, body {
 }
 .loading-bar progress::-webkit-progress-bar { background: transparent; }
 
-.status-banner {
-  flex-shrink: 0;
-  margin: 4px var(--gutter) 6px;
-  padding: 7px 12px;
-  border-radius: var(--radius);
-  background: var(--bg-subtle);
-  font-size: 12.5px;
-}
-
-.status-banner.is-ok { background: var(--bg-ok); color: var(--ok); }
-.status-banner.is-err { background: var(--bg-err); color: var(--err); }
+.footer-ver.is-err { color: var(--err); }
+.composer-chip.is-err { color: var(--err); }
 
 /* =====================================================================
    TAB 1 — Subagents list (mirrors AGY sidebar conversation rows)

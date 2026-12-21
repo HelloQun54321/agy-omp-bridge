@@ -96,8 +96,8 @@ const I18N = {
     colCount: '模型数',
     reset: '恢复默认',
     save: '保存',
-    savedOk: '设置已保存',
-    resetOk: '已恢复默认设置',
+    savedBtn: '已保存 ✓',
+    resetBtn: '已恢复 ✓',
     winLabels: { rolling: '5 小时', weekly: '本周', monthly: '本月' } as Record<string, string>,
     miniLabels: { rolling: '5h', weekly: '周', monthly: '月' } as Record<string, string>,
     resetsAt: (s: string) => `重置于 ${s}`,
@@ -158,8 +158,8 @@ const I18N = {
     colCount: 'Models',
     reset: 'Reset',
     save: 'Save',
-    savedOk: 'Settings saved',
-    resetOk: 'Settings reset to defaults',
+    savedBtn: 'Saved ✓',
+    resetBtn: 'Reset ✓',
     winLabels: { rolling: '5h', weekly: 'Weekly', monthly: 'Monthly' } as Record<string, string>,
     miniLabels: { rolling: '5h', weekly: 'W', monthly: 'M' } as Record<string, string>,
     resetsAt: (s: string) => `Resets ${s}`,
@@ -179,7 +179,9 @@ let selectedModelValue: string | null = null;
 let selectedPermValue = 'read-only';
 let modelSearchQuery = '';
 let pollTimer: number | null = null;
-let bannerTimer: number | null = null;
+let inlineStatusTimer: number | null = null;
+let saveBtnTimer: number | null = null;
+let resetBtnTimer: number | null = null;
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const t = () => I18N[lang];
@@ -238,15 +240,47 @@ function statusClass(status: string): string {
   return '';
 }
 
-function showBanner(msg: string, tone: 'ok' | 'err' | 'info' = 'info') {
-  const el = $('status-banner');
-  el.textContent = msg;
-  el.className = `status-banner${tone === 'ok' ? ' is-ok' : tone === 'err' ? ' is-err' : ''}`;
-  el.hidden = false;
-  if (bannerTimer) clearTimeout(bannerTimer);
-  bannerTimer = window.setTimeout(() => {
-    el.hidden = true;
-  }, 3000);
+function flashButtonText(btnId: string, tempText: string, restoreText: () => string, kind: 'save' | 'reset') {
+  const el = $(btnId);
+  el.textContent = tempText;
+  const clear = kind === 'save' ? saveBtnTimer : resetBtnTimer;
+  if (clear) clearTimeout(clear);
+  const tid = window.setTimeout(() => {
+    el.textContent = restoreText();
+  }, 1600);
+  if (kind === 'save') saveBtnTimer = tid;
+  else resetBtnTimer = tid;
+}
+
+function showInlineError(msg: string) {
+  if (activeTab === 'settings') {
+    const el = $('footer-info');
+    const prev = snapshot ? `OMP Bridge v${snapshot.version} · omp v${snapshot.binary.version || '?'}` : '';
+    el.textContent = msg;
+    el.classList.add('is-err');
+    if (inlineStatusTimer) clearTimeout(inlineStatusTimer);
+    inlineStatusTimer = window.setTimeout(() => {
+      el.classList.remove('is-err');
+      el.textContent = prev;
+    }, 4500);
+    return;
+  }
+  if (selectedRunId) {
+    const el = $('detail-composer-hint');
+    el.textContent = msg;
+    el.classList.add('is-err');
+    if (inlineStatusTimer) clearTimeout(inlineStatusTimer);
+    inlineStatusTimer = window.setTimeout(() => {
+      el.classList.remove('is-err');
+      if (currentDetailRun) {
+        el.textContent = currentDetailRun.sessionId
+          ? `${shortModel(currentDetailRun.model)} · ${currentDetailRun.permissionMode} · #${currentDetailRun.sessionId.slice(0, 8)}`
+          : `${shortModel(currentDetailRun.model)} · ${currentDetailRun.permissionMode}`;
+      }
+    }, 4500);
+    return;
+  }
+  console.error('[omp-bridge]', msg);
 }
 
 function renderMarkdown(md: string): string {
@@ -766,7 +800,7 @@ async function refreshDetail() {
       msgBox.scrollTop = msgBox.scrollHeight;
     }
   } catch (err: any) {
-    showBanner(err?.message || String(err), 'err');
+    showInlineError(err?.message || String(err));
   }
 }
 
@@ -803,7 +837,7 @@ async function refreshAll(refreshQuota = false) {
     const snap = await callTool<Snapshot>('omp_ui_snapshot', { refresh_quota: refreshQuota });
     if (snap) renderSnapshot(snap);
   } catch (err: any) {
-    showBanner(err?.message || String(err), 'err');
+    showInlineError(err?.message || String(err));
   } finally {
     $('loading-bar').hidden = true;
   }
@@ -884,7 +918,7 @@ async function submitNewRun() {
     await pollRuns();
     await openDetail(res.run_id);
   } catch (err: any) {
-    showBanner(err?.message || String(err), 'err');
+    showInlineError(err?.message || String(err));
   } finally {
     btn.disabled = false;
   }
@@ -926,7 +960,7 @@ $('detail-resume-btn').onclick = async () => {
     btn.textContent = t().copied;
     setTimeout(() => (btn.textContent = t().copyTern), 1500);
   } catch {
-    showBanner(cmd, 'info');
+    btn.title = cmd;
   }
 };
 
@@ -949,7 +983,7 @@ async function submitFollowup() {
     await pollRuns();
     await openDetail(res.run_id);
   } catch (err: any) {
-    showBanner(err?.message || String(err), 'err');
+    showInlineError(err?.message || String(err));
   } finally {
     btn.disabled = false;
   }
@@ -996,9 +1030,9 @@ $('settings-form').addEventListener('submit', async (e) => {
       },
     });
     if (snap) renderSnapshot(snap);
-    showBanner(t().savedOk, 'ok');
+    flashButtonText('save-btn', t().savedBtn, () => t().save, 'save');
   } catch (err: any) {
-    showBanner(err?.message || String(err), 'err');
+    showInlineError(err?.message || String(err));
   } finally {
     btn.disabled = false;
   }
@@ -1008,9 +1042,9 @@ $('reset-btn').onclick = async () => {
   try {
     const snap = await callTool<Snapshot>('omp_ui_reset_settings');
     if (snap) renderSnapshot(snap);
-    showBanner(t().resetOk, 'ok');
+    flashButtonText('reset-btn', t().resetBtn, () => t().reset, 'reset');
   } catch (err: any) {
-    showBanner(err?.message || String(err), 'err');
+    showInlineError(err?.message || String(err));
   }
 };
 
