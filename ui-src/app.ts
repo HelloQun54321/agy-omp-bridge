@@ -18,6 +18,8 @@ interface ModelItem {
 interface Snapshot {
   version: string;
   binary: { ok: boolean; binPath: string | null; version: string | null; error: string | null };
+  ompAgentDir: string;
+  settingsPath: string;
   effective: {
     defaultModel: string | null;
     defaultThinking: string;
@@ -32,21 +34,155 @@ interface Snapshot {
   };
   roles: Record<string, string>;
   providers: Array<{ id: string; authenticated: boolean; models: ModelItem[] }>;
-  quota: { ok: boolean; keySource: string | null; error: string | null; windows: QuotaWindow[] };
+  quota: { ok: boolean; configured?: boolean; keySource: string | null; error: string | null; windows: QuotaWindow[]; fetchedAt?: number };
   pool: { active: number; max: number; queued: number; hardCap: number };
   runs: Array<any>;
 }
 
+type Lang = 'zh' | 'en';
+
+const I18N = {
+  zh: {
+    tabAgents: '子代理',
+    tabSettings: '设置',
+    langToggle: 'EN',
+    newRun: '新建',
+    cancel: '取消',
+    emptyRuns: '暂无子代理运行记录',
+    groupRunning: '运行中',
+    groupHistory: '历史记录',
+    newPlaceholder: '让 omp 执行任务（0 AGY Token）…',
+    followupPlaceholder: '继续向 omp 追问…',
+    stop: '停止',
+    copyTern: 'Tern 接管',
+    copied: '已复制 ✓',
+    runningLive: 'omp 正在执行…',
+    thinkingLabel: '思考过程',
+    stepsLabel: (n: number) => `已执行 ${n} 个步骤`,
+    quotaDesc: '实时查询 OpenCode Go 订阅 5 小时 / 每周 / 每月使用率',
+    modelHeading: '模型与执行',
+    modelDesc: '控制 AGY 调用 omp 时的默认模型、思考深度、权限与并发限流',
+    lblDefaultModel: '默认模型',
+    descDefaultModel: '未显式指定 model 时使用，选“自动”则跟随 ~/.omp/agent/config.yml',
+    autoModel: '自动（跟随 config.yml）',
+    lblThinking: '思考深度',
+    descThinking: '传递给 omp 的 --thinking 档位',
+    lblPerm: '权限模式',
+    permLabels: { 'read-only': '只读', 'workspace-write': '工作区读写', full: '完全继承' } as Record<string, string>,
+    permDescs: {
+      'read-only': '仅启用 read / glob / grep / find / web_search，适合安全审查与调研',
+      'workspace-write': '允许读写文件、运行 bash 命令与任务管理，不加载交互 ask',
+      full: '完整继承本机 omp 默认工具与 MCP 配置',
+    } as Record<string, string>,
+    lblConcurrent: '全局并发上限',
+    descConcurrent: '共享并发池保护 OpenCode Go 订阅防 429，超出自动排队',
+    lblTimeout: '单任务超时',
+    descTimeout: '总执行时间上限（10–1800 秒），超时清理整棵进程树',
+    lblIdle: '空闲超时',
+    descIdle: '无任何流式输出达到阈值即中止，填 0 关闭',
+    capHeading: '扩展与上下文',
+    capDesc: '控制无头 omp 进程加载哪些本机配置',
+    lblExt: '启用 omp Extensions',
+    descExt: '默认关闭，避免后台子代理触发交互式或壁纸扩展',
+    lblSkills: '加载 omp Skills',
+    descSkills: '允许子代理发现并使用本机 omp Skills',
+    lblRules: '加载 omp Rules',
+    descRules: '沿用本机与项目级规则约束',
+    envHeading: '环境与渠道',
+    envDesc: '本机 omp 可执行文件与已鉴权渠道状态',
+    summaryAdv: '运行环境与已发现渠道',
+    colProvider: '渠道',
+    colAuth: '鉴权',
+    colCount: '模型数',
+    reset: '恢复默认',
+    save: '保存',
+    savedOk: '设置已保存',
+    resetOk: '已恢复默认设置',
+    winLabels: { rolling: '5 小时', weekly: '本周', monthly: '本月' } as Record<string, string>,
+    miniLabels: { rolling: '5h', weekly: '周', monthly: '月' } as Record<string, string>,
+    resetsAt: (s: string) => `重置于 ${s}`,
+    authOk: '已就绪',
+    authCustom: '自定义',
+  },
+  en: {
+    tabAgents: 'Subagents',
+    tabSettings: 'Settings',
+    langToggle: '中',
+    newRun: 'New',
+    cancel: 'Cancel',
+    emptyRuns: 'No subagent runs',
+    groupRunning: 'Running',
+    groupHistory: 'History',
+    newPlaceholder: 'Ask omp to run a task (0 AGY tokens)…',
+    followupPlaceholder: 'Ask omp a follow-up…',
+    stop: 'Stop',
+    copyTern: 'Tern',
+    copied: 'Copied ✓',
+    runningLive: 'omp is running…',
+    thinkingLabel: 'Thinking',
+    stepsLabel: (n: number) => `Ran ${n} steps`,
+    quotaDesc: 'Live OpenCode Go 5h / weekly / monthly subscription utilization',
+    modelHeading: 'Model & Execution',
+    modelDesc: 'Defaults for headless omp workers, thinking effort, permissions & concurrency pool',
+    lblDefaultModel: 'Model',
+    descDefaultModel: 'Used when AGY omits model; Auto follows ~/.omp/agent/config.yml',
+    autoModel: 'Auto (config.yml)',
+    lblThinking: 'Thinking',
+    descThinking: 'Value passed to omp --thinking',
+    lblPerm: 'Permission',
+    permLabels: { 'read-only': 'Read-only', 'workspace-write': 'Write', full: 'Full' } as Record<string, string>,
+    permDescs: {
+      'read-only': 'read / glob / grep / find / web_search only; safe for audits & research',
+      'workspace-write': 'Allows file edits, bash, and search tools without interactive prompts',
+      full: 'Inherits full local omp built-in tools and configured MCP servers',
+    } as Record<string, string>,
+    lblConcurrent: 'Max concurrency',
+    descConcurrent: 'Shared pool protecting OpenCode Go from 429 rate limits; excess queues automatically',
+    lblTimeout: 'Timeout',
+    descTimeout: 'Wall-clock limit per run (10–1800s); kills process tree on timeout',
+    lblIdle: 'Idle timeout',
+    descIdle: 'Abort when no stream activity arrives (0 to disable)',
+    capHeading: 'Extensions & Context',
+    capDesc: 'Control what local omp context headless workers load',
+    lblExt: 'Enable omp Extensions',
+    descExt: 'Off by default so headless workers skip interactive/UI extensions',
+    lblSkills: 'Load omp Skills',
+    descSkills: 'Allow headless workers to discover local omp Skills',
+    lblRules: 'Load omp Rules',
+    descRules: 'Apply user & workspace rules',
+    envHeading: 'Environment',
+    envDesc: 'Detected local omp binary and authenticated providers',
+    summaryAdv: 'Environment & Providers',
+    colProvider: 'Provider',
+    colAuth: 'Auth',
+    colCount: 'Models',
+    reset: 'Reset',
+    save: 'Save',
+    savedOk: 'Settings saved',
+    resetOk: 'Settings reset to defaults',
+    winLabels: { rolling: '5h', weekly: 'Weekly', monthly: 'Monthly' } as Record<string, string>,
+    miniLabels: { rolling: '5h', weekly: 'W', monthly: 'M' } as Record<string, string>,
+    resetsAt: (s: string) => `Resets ${s}`,
+    authOk: 'Ready',
+    authCustom: 'Custom',
+  },
+};
+
 const app = new App({ name: 'OMP Bridge', version: '0.1.0' });
 
+let lang: Lang = 'zh';
+let activeTab: 'agents' | 'settings' = 'agents';
 let snapshot: Snapshot | null = null;
 let selectedRunId: string | null = null;
-let replySessionId: string | null = null;
-let replyCwd: string | null = null;
-let pollTimer: number | null = null;
+let currentDetailRun: any = null;
+let selectedModelValue: string | null = null;
+let selectedPermValue = 'read-only';
 let modelSearchQuery = '';
+let pollTimer: number | null = null;
+let bannerTimer: number | null = null;
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
+const t = () => I18N[lang];
 
 function esc(s: unknown): string {
   return String(s ?? '')
@@ -58,13 +194,24 @@ function esc(s: unknown): string {
 
 function shortModel(model: string | null | undefined): string {
   if (!model) return 'default';
-  const idx = model.indexOf('/');
-  return idx >= 0 ? model.slice(idx + 1) : model;
+  const i = model.indexOf('/');
+  return i >= 0 ? model.slice(i + 1) : model;
 }
 
 function fmtDur(ms: number | null | undefined): string {
   if (typeof ms !== 'number') return '';
   return ms < 1000 ? `${Math.round(ms)}ms` : `${(ms / 1000).toFixed(1)}s`;
+}
+
+function fmtRelTime(ts: number | null | undefined): string {
+  if (!ts) return '';
+  const sec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  if (sec < 60) return `${sec}s`;
+  const min = Math.floor(sec / 60);
+  if (min < 60) return `${min}m`;
+  const hr = Math.floor(min / 60);
+  if (hr < 24) return `${hr}h`;
+  return `${Math.floor(hr / 24)}d`;
 }
 
 function fmtReset(iso: string | null): string {
@@ -76,15 +223,36 @@ function fmtReset(iso: string | null): string {
   }
 }
 
-function isEmbeddingModel(id: string): boolean {
-  return /embedding/i.test(id);
+function pctTone(pct: number | null): string {
+  if (pct === null || pct === undefined) return '';
+  if (pct >= 85) return 'is-err';
+  if (pct >= 60) return 'is-warn';
+  return 'is-ok';
 }
 
-// Lightweight safe Markdown renderer for omp answers
+function statusClass(status: string): string {
+  if (status === 'running') return 'is-running';
+  if (status === 'queued') return 'is-queued';
+  if (status === 'completed') return 'is-completed';
+  if (status === 'error' || status === 'cancelled' || status === 'interrupted') return 'is-failed';
+  return '';
+}
+
+function showBanner(msg: string, tone: 'ok' | 'err' | 'info' = 'info') {
+  const el = $('status-banner');
+  el.textContent = msg;
+  el.className = `status-banner${tone === 'ok' ? ' is-ok' : tone === 'err' ? ' is-err' : ''}`;
+  el.hidden = false;
+  if (bannerTimer) clearTimeout(bannerTimer);
+  bannerTimer = window.setTimeout(() => {
+    el.hidden = true;
+  }, 3000);
+}
+
 function renderMarkdown(md: string): string {
   const src = String(md || '').replace(/\r\n/g, '\n');
   const codeBlocks: string[] = [];
-  const placeholderText = src.replace(/```([A-Za-z0-9_-]*)\n([\s\S]*?)```/g, (_m, _lang, code) => {
+  const withPlaceholders = src.replace(/```([A-Za-z0-9_-]*)\n([\s\S]*?)```/g, (_m, _lang, code) => {
     const idx = codeBlocks.length;
     codeBlocks.push(`<pre><code>${esc(code.replace(/\n$/, ''))}</code></pre>`);
     return `\u0000CODE_${idx}\u0000`;
@@ -97,7 +265,7 @@ function renderMarkdown(md: string): string {
     return out;
   };
 
-  const lines = placeholderText.split('\n');
+  const lines = withPlaceholders.split('\n');
   const html: string[] = [];
   let inUl = false;
   let para: string[] = [];
@@ -116,11 +284,11 @@ function renderMarkdown(md: string): string {
   };
 
   for (const line of lines) {
-    const codeMatch = /^\u0000CODE_(\d+)\u0000$/.exec(line.trim());
-    if (codeMatch) {
+    const cm = /^\u0000CODE_(\d+)\u0000$/.exec(line.trim());
+    if (cm) {
       flushPara();
       closeUl();
-      html.push(codeBlocks[Number(codeMatch[1])]);
+      html.push(codeBlocks[Number(cm[1])]);
       continue;
     }
     if (!line.trim()) {
@@ -128,12 +296,11 @@ function renderMarkdown(md: string): string {
       closeUl();
       continue;
     }
-    const h = /^(#{1,3})\s+(.+)$/.exec(line);
+    const h = /^(#{1,4})\s+(.+)$/.exec(line);
     if (h) {
       flushPara();
       closeUl();
-      const lvl = h[1].length;
-      html.push(`<h${lvl}>${inline(h[2])}</h${lvl}>`);
+      html.push(`<h${h[1].length}>${inline(h[2])}</h${h[1].length}>`);
       continue;
     }
     const li = /^\s*[-*]\s+(.+)$/.exec(line);
@@ -163,537 +330,691 @@ async function callTool<T = any>(name: string, args: Record<string, unknown> = {
   return (res.structuredContent ?? null) as T;
 }
 
-function updatePoolBadge(pool: Snapshot['pool']) {
-  const el = $('pool-pill');
-  el.textContent = `${pool.active}/${pool.max}${pool.queued ? ` +${pool.queued}` : ''}`;
-  el.classList.toggle('busy', pool.active > 0 || pool.queued > 0);
+function applyLabels() {
+  const L = t();
+  $('tab-agents-label').textContent = L.tabAgents;
+  $('tab-settings-label').textContent = L.tabSettings;
+  $('lang-toggle').textContent = L.langToggle;
+  $('new-run-label').textContent = L.newRun;
+  $('new-run-cancel').textContent = L.cancel;
+  $('agents-empty-title').textContent = L.emptyRuns;
+  $<HTMLTextAreaElement>('new-run-task').placeholder = L.newPlaceholder;
+  $<HTMLTextAreaElement>('followup-input').placeholder = L.followupPlaceholder;
+  $('detail-stop-btn').textContent = L.stop;
+  $('detail-resume-btn').textContent = L.copyTern;
+  $('detail-live-text').textContent = L.runningLive;
+
+  $('model-heading').textContent = L.modelHeading;
+  $('lbl-default-model').textContent = L.lblDefaultModel;
+  $('lbl-default-thinking').textContent = L.lblThinking;
+  $('legend-perm').textContent = L.lblPerm;
+  $('lbl-max-concurrent').textContent = L.lblConcurrent;
+  $('lbl-default-timeout').textContent = L.lblTimeout;
+  $('lbl-idle-timeout').textContent = L.lblIdle;
+  $('cap-heading').textContent = L.capHeading;
+  $('lbl-enable-extensions').textContent = L.lblExt;
+  $('lbl-enable-skills').textContent = L.lblSkills;
+  $('lbl-enable-rules').textContent = L.lblRules;
+  $('env-heading').textContent = L.envHeading;
+  $('summary-advanced').textContent = L.summaryAdv;
+  $('col-provider').textContent = L.colProvider;
+  $('col-cred').textContent = L.colAuth;
+  $('col-count').textContent = L.colCount;
+  $('reset-btn').textContent = L.reset;
+  $('save-btn').textContent = L.save;
+
+  const descMap: Record<string, string> = {
+    quota: L.quotaDesc,
+    model: L.modelDesc,
+    defaultModel: L.descDefaultModel,
+    thinking: L.descThinking,
+    concurrent: L.descConcurrent,
+    timeout: L.descTimeout,
+    idleTimeout: L.descIdle,
+    cap: L.capDesc,
+    extensions: L.descExt,
+    skills: L.descSkills,
+    rules: L.descRules,
+    env: L.envDesc,
+  };
+  document.querySelectorAll<HTMLElement>('[data-desc]').forEach((el) => {
+    const k = el.dataset.desc || '';
+    if (k in descMap) el.textContent = descMap[k];
+  });
+
+  renderPermOptions();
+  if (snapshot) {
+    renderQuota(snapshot.quota);
+    renderModelPickerList();
+    renderEnvironment(snapshot);
+    renderRunsList(snapshot.runs);
+  }
 }
 
-function renderQuota(quota: Snapshot['quota']) {
-  const box = $('quota-inline');
-  if (!quota || !quota.ok) {
-    box.title = quota?.error || 'OpenCode Go 额度暂不可用';
-    box.innerHTML = `<span class="muted-xs">ocgo 未连接</span>`;
+function renderQuota(quota: Snapshot['quota'] | undefined) {
+  const L = t();
+  const miniBar = $('mini-quota-bar');
+  const miniItems = $('mini-quota-items');
+  const card = $('quota-card');
+  const grid = $('quota-grid');
+  const errEl = $('quota-error');
+  const updatedEl = $('quota-updated');
+
+  if (!quota) {
+    miniBar.hidden = true;
+    card.hidden = true;
     return;
   }
-  const shortLabel: Record<string, string> = { rolling: '5h', weekly: '周', monthly: '月' };
-  const tipLines = quota.windows.map(
-    (w) => `${shortLabel[w.key] || w.key}: ${w.percent === null ? '?' : `${Math.round(w.percent)}%`}${w.resetsAt ? ` (重置 ${fmtReset(w.resetsAt)})` : ''}`
-  );
-  if (quota.keySource) tipLines.push(`来源: ${quota.keySource}`);
-  box.title = tipLines.join('\n');
 
-  box.innerHTML = quota.windows
+  card.hidden = false;
+  updatedEl.textContent = quota.keySource || '';
+
+  if (!quota.ok) {
+    miniBar.hidden = true;
+    grid.innerHTML = '';
+    errEl.textContent = quota.error || 'Quota unavailable';
+    errEl.hidden = false;
+    return;
+  }
+
+  errEl.hidden = true;
+  miniBar.hidden = false;
+  miniItems.innerHTML = quota.windows
+    .map((w) => {
+      const pct = w.percent === null || w.percent === undefined ? null : Math.round(w.percent);
+      const cls = pctTone(pct);
+      return `<span class="mini-quota-chip">${esc(L.miniLabels[w.key] || w.key)} <strong class="${cls}">${pct === null ? '?' : `${pct}%`}</strong></span>`;
+    })
+    .join('');
+
+  grid.innerHTML = quota.windows
     .map((w) => {
       const pct = w.percent === null || w.percent === undefined ? 0 : Math.min(100, Math.max(0, w.percent));
+      const cls = pctTone(w.percent);
+      const resetText = w.resetsAt ? L.resetsAt(fmtReset(w.resetsAt)) : '';
       return `
-        <span class="q-chip">
-          <span>${esc(shortLabel[w.key] || w.label || w.key)}</span>
-          <span class="q-mini-bar"><span class="q-mini-fill ${pct >= 85 ? 'high' : ''}" style="width:${pct}%"></span></span>
-          <strong>${w.percent === null ? '?' : `${Math.round(pct)}%`}</strong>
-        </span>
+        <div class="quota-col">
+          <div class="quota-col-head">
+            <span class="quota-label">${esc(L.winLabels[w.key] || w.label || w.key)}</span>
+            <span class="quota-pct ${cls}">${w.percent === null ? '?' : `${Math.round(pct)}%`}</span>
+          </div>
+          <div class="quota-bar-track"><div class="quota-bar-fill ${cls}" style="width:${pct}%"></div></div>
+          <div class="quota-reset">${esc(resetText)}</div>
+        </div>
       `;
     })
     .join('');
 }
 
-function populateModelSelects(snap: Snapshot) {
-  const opts: string[] = ['<option value="">默认 (config.yml)</option>'];
+function renderPermOptions() {
+  const L = t();
+  const modes = ['read-only', 'workspace-write', 'full'];
+  const container = $('perm-options');
+  container.innerHTML = modes
+    .map(
+      (m) => `
+      <button
+        type="button"
+        role="radio"
+        class="seg-btn"
+        data-perm="${m}"
+        aria-checked="${selectedPermValue === m ? 'true' : 'false'}"
+      >${esc(L.permLabels[m] || m)}</button>
+    `
+    )
+    .join('');
+  $('perm-active-desc').textContent = L.permDescs[selectedPermValue] || '';
+
+  container.querySelectorAll<HTMLButtonElement>('.seg-btn').forEach((btn) => {
+    btn.onclick = () => {
+      selectedPermValue = btn.dataset.perm || 'read-only';
+      renderPermOptions();
+    };
+  });
+}
+
+function renderModelPickerTitle() {
+  $('model-picker-title').textContent = selectedModelValue || t().autoModel;
+}
+
+function renderModelPickerList() {
+  if (!snapshot) return;
+  const listEl = $('model-picker-list');
+  const q = modelSearchQuery.trim().toLowerCase();
+  const rows: string[] = [];
+
+  if (!q) {
+    rows.push(`
+      <button type="button" class="picker-option" data-pick-model="" aria-pressed="${!selectedModelValue ? 'true' : 'false'}">
+        <span class="picker-opt-main">
+          <span class="picker-opt-name">${esc(t().autoModel)}</span>
+          <span class="picker-opt-id">${esc(snapshot.roles?.default || 'config.yml')}</span>
+        </span>
+        ${!selectedModelValue ? '<span class="picker-opt-mark">✓</span>' : ''}
+      </button>
+    `);
+  }
+
+  for (const prov of snapshot.providers) {
+    const models = prov.models.filter((m) => {
+      if (!q && /embedding/i.test(m.id)) return false;
+      if (!q) return true;
+      return m.fullId.toLowerCase().includes(q) || m.name.toLowerCase().includes(q);
+    });
+    if (models.length === 0) continue;
+    rows.push(`<div class="picker-group-header"><span>${esc(prov.id)}</span><span>${models.length}</span></div>`);
+    for (const m of models) {
+      const active = selectedModelValue === m.fullId;
+      rows.push(`
+        <button type="button" class="picker-option" data-pick-model="${esc(m.fullId)}" aria-pressed="${active ? 'true' : 'false'}">
+          <span class="picker-opt-main">
+            <span class="picker-opt-name">${esc(m.name || m.id)}</span>
+            <span class="picker-opt-id">${esc(m.fullId)}${m.contextWindow ? ` · ${Math.round(m.contextWindow / 1000)}k` : ''}</span>
+          </span>
+          ${active ? '<span class="picker-opt-mark">✓</span>' : ''}
+        </button>
+      `);
+    }
+  }
+
+  listEl.innerHTML = rows.join('') || '<div class="empty-state" style="padding:20px"><p class="empty-title">No matching models</p></div>';
+  listEl.querySelectorAll<HTMLButtonElement>('[data-pick-model]').forEach((btn) => {
+    btn.onclick = () => {
+      const val = btn.dataset.pickModel || '';
+      selectedModelValue = val || null;
+      renderModelPickerTitle();
+      renderModelPickerList();
+      $('model-picker-panel').hidden = true;
+      $('model-picker-trigger').setAttribute('aria-expanded', 'false');
+    };
+  });
+}
+
+function populateNewRunModels(snap: Snapshot) {
+  const sel = $<HTMLSelectElement>('new-run-model');
+  const prev = sel.value;
+  const opts: string[] = [`<option value="">${esc(t().autoModel)}</option>`];
   for (const prov of snap.providers) {
-    const chatModels = prov.models.filter((m) => !isEmbeddingModel(m.id));
-    if (chatModels.length === 0) continue;
+    const models = prov.models.filter((m) => !/embedding/i.test(m.id));
+    if (!models.length) continue;
     opts.push(`<optgroup label="${esc(prov.id)}">`);
-    for (const m of chatModels) {
+    for (const m of models) {
       opts.push(`<option value="${esc(m.fullId)}">${esc(m.fullId)}</option>`);
     }
     opts.push('</optgroup>');
   }
-  const html = opts.join('');
-  const directSel = $<HTMLSelectElement>('direct-model');
-  const setSel = $<HTMLSelectElement>('set-model');
-  const prevDirect = directSel.value;
-  directSel.innerHTML = html;
-  setSel.innerHTML = html;
-  setSel.value = snap.effective.defaultModel || '';
-  directSel.value = prevDirect || snap.effective.defaultModel || '';
+  sel.innerHTML = opts.join('');
+  sel.value = prev || snap.effective.defaultModel || '';
 }
 
-function renderComposerContext() {
-  const ctxEl = $('composer-ctx');
-  if (replySessionId) {
-    ctxEl.hidden = false;
-    $('ctx-session-label').textContent = `续聊会话 ${replySessionId.slice(0, 12)}…`;
-  } else {
-    ctxEl.hidden = true;
-  }
-}
+function renderEnvironment(snap: Snapshot) {
+  const L = t();
+  const pill = $('health-summary-pill');
+  pill.textContent = snap.binary.ok ? `omp v${snap.binary.version || '?'}` : 'omp not found';
+  pill.classList.toggle('is-warn', !snap.binary.ok);
 
-function renderWelcome() {
-  $('ws-head').hidden = true;
-  const activeModel = $<HTMLSelectElement>('direct-model').value || snapshot?.effective.defaultModel || '';
-  const pinned = getPinnedModels(snapshot);
-
-  $('run-detail').innerHTML = `
-    <div class="welcome">
-      <div class="welcome-mark">π</div>
-      <h2>OMP 无头工作台</h2>
-      <p>在下方输入任务直发本机 omp（0 AGY Token），或点击左侧查看 Antigravity 派发的子任务流。</p>
-      <div class="quick-models">
-        ${pinned
-          .slice(0, 4)
-          .map(
-            (m) => `
-          <button class="quick-chip ${activeModel === m.fullId ? 'active' : ''}" data-pick-model="${esc(m.fullId)}" type="button">
-            ${esc(m.id)}
-          </button>
-        `
-          )
-          .join('')}
-      </div>
-    </div>
+  $('health-grid').innerHTML = `
+    <div class="kv-row"><dt>omp</dt><dd class="${snap.binary.ok ? 'is-ok' : 'is-warn'}">${esc(snap.binary.ok ? `v${snap.binary.version || '?'} · ${snap.binary.binPath}` : snap.binary.error)}</dd></div>
+    <div class="kv-row"><dt>Agent Dir</dt><dd>${esc(snap.ompAgentDir)}</dd></div>
+    <div class="kv-row"><dt>Settings</dt><dd>${esc(snap.settingsPath)}</dd></div>
+    <div class="kv-row"><dt>Pool</dt><dd>${snap.pool.active} / ${snap.pool.max} (cap ${snap.pool.hardCap})</dd></div>
   `;
 
-  $('run-detail').querySelectorAll<HTMLButtonElement>('[data-pick-model]').forEach((btn) => {
-    btn.onclick = () => {
-      const val = btn.dataset.pickModel || '';
-      $<HTMLSelectElement>('direct-model').value = val;
-      renderWelcome();
-      $<HTMLTextAreaElement>('direct-task').focus();
-    };
-  });
-}
-
-function renderRunsList(runs: any[]) {
-  const el = $('runs-list');
-  if (!runs || runs.length === 0) {
-    el.innerHTML = '<div class="empty-sm">暂无运行记录</div>';
-    return;
-  }
-  el.innerHTML = runs
+  $('providers-tbody').innerHTML = snap.providers
     .map(
-      (r) => `
-      <div class="run-row ${esc(r.status)} ${r.id === selectedRunId ? 'selected' : ''}" data-run-id="${esc(r.id)}">
-        <div class="run-row-title">${esc(r.task)}</div>
-        <div class="run-row-sub">
-          <span class="run-row-model">${esc(shortModel(r.model))}</span>
-          <span>${esc(fmtDur(r.durationMs) || r.status)}</span>
-        </div>
-      </div>
+      (p) => `
+      <tr>
+        <td><code>${esc(p.id)}</code></td>
+        <td>${esc(p.authenticated ? L.authOk : L.authCustom)}</td>
+        <td>${p.models.length}</td>
+      </tr>
     `
     )
     .join('');
 
-  el.querySelectorAll<HTMLElement>('.run-row').forEach((node) => {
-    node.onclick = () => {
-      selectedRunId = node.dataset.runId || null;
-      renderRunsList(runs);
-      if (selectedRunId) void loadRunDetail(selectedRunId);
-    };
-  });
+  $('footer-info').textContent = `OMP Bridge v${snap.version} · omp v${snap.binary.version || '?'}`;
 }
 
-async function loadRunDetail(runId: string) {
-  const wsHead = $('ws-head');
-  const box = $('run-detail');
-  try {
-    const detail = await callTool<{ run: any; events: any[] }>('omp_ui_run_detail', { run_id: runId });
-    if (!detail?.run) return;
-    const r = detail.run;
-    const isLive = r.status === 'running' || r.status === 'queued';
-    const resumeCmd = r.sessionId ? `omp --resume ${r.sessionId}` : '';
+function updatePoolAndBadge(runs: any[], pool: Snapshot['pool']) {
+  const runningCount = runs.filter((r) => r.status === 'running' || r.status === 'queued').length;
+  const badge = $('tab-agents-count');
+  badge.textContent = String(runningCount);
+  badge.hidden = runningCount === 0;
 
-    // Bind bottom composer to continue this session if available
-    replySessionId = r.sessionId || null;
-    replyCwd = r.cwd || null;
-    if (r.cwd && !$<HTMLInputElement>('direct-cwd').value.trim()) {
-      $('cwd-chip-text').textContent = r.cwd.split(/[\\/]/).filter(Boolean).pop() || '目录';
-    }
-    renderComposerContext();
+  const pill = $('slots-pill');
+  pill.textContent = `${pool.active}/${pool.max}${pool.queued ? ` (+${pool.queued})` : ''}`;
+  pill.classList.toggle('has-active', pool.active > 0 || pool.queued > 0);
+}
 
-    wsHead.hidden = false;
-    const metaBits = [
-      r.thinking ? `thinking:${r.thinking}` : null,
-      r.permissionMode || null,
-      r.usage?.totalTokens ? `${r.usage.totalTokens.toLocaleString()} tok` : null,
-      fmtDur(r.durationMs) || null,
-    ].filter(Boolean);
+function renderRunsList(runs: any[]) {
+  const L = t();
+  const listEl = $('agents-list');
+  const emptyEl = $('agents-empty');
 
-    wsHead.innerHTML = `
-      <div class="ws-meta">
-        <span class="status-dot ${esc(r.status)}"></span>
-        <span class="ws-model">${esc(r.model || 'default')}</span>
-        <span class="ws-sub" title="${esc(r.cwd)}">${esc(metaBits.join(' · '))}</span>
-      </div>
-      <div class="ws-actions">
-        ${isLive ? `<button class="btn-danger btn-sm" id="btn-stop-run" type="button">停止</button>` : ''}
-        ${resumeCmd ? `<button class="btn-ghost btn-sm" id="btn-copy-resume" type="button" title="${esc(resumeCmd)}">复制 Tern 接管</button>` : ''}
-      </div>
-    `;
+  if (!runs || runs.length === 0) {
+    listEl.innerHTML = '';
+    emptyEl.hidden = false;
+    return;
+  }
+  emptyEl.hidden = true;
 
-    // Filter trace events: keep thinking, tool, tool_result, tool_error (avoid duplicating final answer & session noise)
-    const traceEvents = (detail.events || []).filter(
-      (ev) => ev.kind === 'thinking' || ev.kind === 'tool' || ev.kind === 'tool_result' || ev.kind === 'tool_error'
-    );
-    const liveStreamText = isLive
-      ? (detail.events || [])
-          .filter((ev) => ev.kind === 'text')
-          .map((ev) => ev.text)
-          .join('')
-      : '';
+  const running = runs.filter((r) => r.status === 'running' || r.status === 'queued');
+  const finished = runs.filter((r) => r.status !== 'running' && r.status !== 'queued');
 
-    const answerContent = r.answer || liveStreamText;
-    const toolCount = traceEvents.filter((e) => e.kind === 'tool').length;
-
-    const traceHtml = traceEvents.length
-      ? `
-        <details class="trace-details" ${isLive ? 'open' : ''}>
-          <summary>
-            <span>执行过程（${toolCount > 0 ? `${toolCount} 次工具调用 · ` : ''}${traceEvents.length} 条记录）</span>
-            <span>展开/收起</span>
-          </summary>
-          <div class="trace-body">
-            ${traceEvents
-              .map(
-                (ev) => `
-              <div class="trace-item ${esc(ev.kind)}">
-                ${ev.title ? `<div class="trace-item-head">${esc(ev.kind)} · ${esc(ev.title)}</div>` : ''}
-                <div>${esc(ev.text)}</div>
-              </div>
-            `
-              )
-              .join('')}
+  const renderRow = (r: any) => {
+    const preview = r.error ? r.error : (r.answer || '').replace(/\s+/g, ' ').trim();
+    const cwdShort = r.cwd ? r.cwd.split(/[\\/]/).filter(Boolean).slice(-2).join('/') : '';
+    const metaParts = [shortModel(r.model), fmtDur(r.durationMs)].filter(Boolean).join(' · ');
+    return `
+      <div class="agent-row" role="button" tabindex="0" data-run-id="${esc(r.id)}">
+        <div class="agent-row-top">
+          <div class="agent-row-title-wrap">
+            <span class="status-dot ${statusClass(r.status)}"></span>
+            <span class="agent-row-title">${esc(r.task)}</span>
           </div>
-        </details>
-      `
-      : '';
-
-    box.innerHTML = `
-      <div class="msg-prompt">${esc(r.task)}</div>
-      ${traceHtml}
-      ${isLive ? `<div class="running-indicator"><span class="spinner"></span><span>omp 正在执行 (${esc(r.status)})…</span></div>` : ''}
-      ${r.error ? `<div class="msg-error">${esc(r.error)}</div>` : ''}
-      ${answerContent ? `<div class="msg-answer">${renderMarkdown(answerContent)}</div>` : ''}
+          <div class="agent-row-right">
+            <span class="agent-row-time">${esc(fmtRelTime(r.createdAt))}</span>
+          </div>
+        </div>
+        ${preview ? `<div class="agent-row-preview ${r.error ? 'is-error' : ''}">${esc(preview.slice(0, 140))}</div>` : ''}
+        <div class="agent-row-foot">
+          <span class="agent-row-origin">${esc(cwdShort || r.source)}</span>
+          <span class="agent-row-meta">${esc(metaParts)}</span>
+        </div>
+      </div>
     `;
-
-    const stopBtn = document.getElementById('btn-stop-run');
-    if (stopBtn) {
-      stopBtn.onclick = async () => {
-        await callTool('omp_ui_run_stop', { run_id: r.id });
-        await refreshRuns();
-        await loadRunDetail(r.id);
-      };
-    }
-    const copyBtn = document.getElementById('btn-copy-resume');
-    if (copyBtn && resumeCmd) {
-      copyBtn.onclick = async () => {
-        try {
-          await navigator.clipboard.writeText(resumeCmd);
-          copyBtn.textContent = '已复制 ✓';
-          setTimeout(() => (copyBtn.textContent = '复制 Tern 接管'), 1500);
-        } catch {
-          copyBtn.textContent = resumeCmd;
-        }
-      };
-    }
-  } catch (err: any) {
-    box.innerHTML = `<div class="msg-error">${esc(err?.message || String(err))}</div>`;
-  }
-}
-
-function getPinnedModels(snap: Snapshot | null): Array<ModelItem & { provider: string; roleTag?: string }> {
-  if (!snap) return [];
-  const all = new Map<string, ModelItem & { provider: string }>();
-  for (const p of snap.providers) {
-    for (const m of p.models) all.set(m.fullId, { ...m, provider: p.id });
-  }
-  const picked: Array<ModelItem & { provider: string; roleTag?: string }> = [];
-  const seen = new Set<string>();
-  const add = (fullId: string, roleTag?: string) => {
-    const clean = fullId.replace(/:(off|minimal|low|medium|high|xhigh|max)$/i, '');
-    if (seen.has(clean) || !all.has(clean)) return;
-    seen.add(clean);
-    picked.push({ ...all.get(clean)!, roleTag });
   };
 
-  if (snap.roles?.default) add(snap.roles.default, 'default');
-  if (snap.roles?.smol) add(snap.roles.smol, 'smol');
-  add('opencode-go/deepseek-v4.1-flash', 'DS');
-  add('opencode-go/muse-ember-1.1', 'Muse');
-  add('opencode-go/deepseek-v4-pro');
-  add('deepseek/deepseek-flash');
-  return picked;
-}
+  const parts: string[] = [];
+  if (running.length > 0) {
+    parts.push(`<div class="agent-group-header"><span>${esc(L.groupRunning)}</span><span class="agent-group-count">${running.length}</span></div>`);
+    parts.push(...running.map(renderRow));
+  }
+  if (finished.length > 0) {
+    if (running.length > 0) {
+      parts.push(`<div class="agent-group-header"><span>${esc(L.groupHistory)}</span><span class="agent-group-count">${finished.length}</span></div>`);
+    }
+    parts.push(...finished.map(renderRow));
+  }
 
-function renderSettingsCatalog(snap: Snapshot) {
-  const currentDefault = snap.effective.defaultModel || '';
-  const pinned = getPinnedModels(snap);
-
-  $('pinned-models').innerHTML = pinned
-    .map((m) => {
-      const isActive = currentDefault === m.fullId;
-      const ctx = m.contextWindow ? `${Math.round(m.contextWindow / 1000)}k` : '';
-      return `
-        <button class="pinned-card ${isActive ? 'active' : ''}" data-set-default="${esc(m.fullId)}" type="button">
-          <div class="pinned-top">
-            <span class="pinned-id">${esc(m.id)}</span>
-            <span class="pinned-tag">${isActive ? '当前默认 ✓' : esc(m.roleTag || m.provider)}</span>
-          </div>
-          <div class="pinned-meta">${esc(m.provider)}${ctx ? ` · ${ctx}` : ''}</div>
-        </button>
-      `;
-    })
-    .join('');
-
-  $('pinned-models').querySelectorAll<HTMLButtonElement>('[data-set-default]').forEach((btn) => {
-    btn.onclick = () => {
-      $<HTMLSelectElement>('set-model').value = btn.dataset.setDefault || '';
-      void saveSettings();
+  listEl.innerHTML = parts.join('');
+  listEl.querySelectorAll<HTMLElement>('.agent-row').forEach((row) => {
+    const open = () => {
+      const id = row.dataset.runId || null;
+      if (id) void openDetail(id);
+    };
+    row.onclick = open;
+    row.onkeydown = (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        open();
+      }
     };
   });
+}
 
-  const q = modelSearchQuery.trim().toLowerCase();
-  const cat = $('catalog-list');
-  cat.innerHTML = snap.providers
-    .map((p) => {
-      const filtered = p.models.filter((m) => {
-        if (!q && isEmbeddingModel(m.id)) return false;
-        if (!q) return true;
-        return m.fullId.toLowerCase().includes(q) || m.name.toLowerCase().includes(q);
-      });
-      if (filtered.length === 0) return '';
-      const openAttr = q ? 'open' : '';
-      return `
-        <details class="prov-details" ${openAttr}>
+function showListView() {
+  selectedRunId = null;
+  currentDetailRun = null;
+  $('main-topbar').hidden = false;
+  $('agents-list-view').hidden = false;
+  $('agent-detail-view').hidden = true;
+}
+
+async function openDetail(runId: string) {
+  selectedRunId = runId;
+  $('main-topbar').hidden = true;
+  $('agents-list-view').hidden = true;
+  $('agent-detail-view').hidden = false;
+  await refreshDetail();
+}
+
+async function refreshDetail() {
+  if (!selectedRunId) return;
+  try {
+    const detail = await callTool<{ run: any; events: any[] }>('omp_ui_run_detail', { run_id: selectedRunId });
+    if (!detail?.run) return;
+    const r = detail.run;
+    currentDetailRun = r;
+    const isLive = r.status === 'running' || r.status === 'queued';
+
+    $('detail-status-dot').className = `status-dot ${statusClass(r.status)}`;
+    $('detail-title').textContent = r.task;
+    const meta = [shortModel(r.model), r.thinking ? `${r.thinking}` : null, fmtDur(r.durationMs)].filter(Boolean).join(' · ');
+    $('detail-meta').textContent = meta;
+
+    $('detail-stop-btn').hidden = !isLive;
+    $('detail-live-indicator').hidden = !isLive;
+    const resumeBtn = $('detail-resume-btn');
+    if (r.sessionId) {
+      resumeBtn.hidden = false;
+      resumeBtn.dataset.cmd = `omp --resume ${r.sessionId}`;
+    } else {
+      resumeBtn.hidden = true;
+    }
+
+    $('detail-composer-hint').textContent = r.sessionId
+      ? `${shortModel(r.model)} · ${r.permissionMode} · #${r.sessionId.slice(0, 8)}`
+      : `${shortModel(r.model)} · ${r.permissionMode}`;
+
+    const events = detail.events || [];
+    const blocks: string[] = [];
+    blocks.push(`<div class="msg-user">${esc(r.task)}</div>`);
+
+    // Group thinking + tool steps cleanly (exact AGY/DSH disclosure style)
+    const stepItems: string[] = [];
+    let toolSteps = 0;
+    for (const ev of events) {
+      if (ev.kind === 'thinking' && ev.text?.trim()) {
+        stepItems.push(`
+          <details class="msg-thinking ${isLive ? 'is-streaming' : ''}">
+            <summary><span>${esc(t().thinkingLabel)}</span><span class="disclosure-caret"></span></summary>
+            <div class="msg-thinking-body ${isLive ? 'is-streaming' : ''}">${esc(ev.text)}</div>
+          </details>
+        `);
+      } else if (ev.kind === 'tool' || ev.kind === 'tool_result' || ev.kind === 'tool_error') {
+        if (ev.kind === 'tool') toolSteps += 1;
+        const isErr = ev.kind === 'tool_error';
+        stepItems.push(`
+          <details class="msg-tool ${isErr ? 'is-error' : ''}">
+            <summary>
+              <span class="tool-verb">${esc(ev.title || ev.kind)}</span>
+              <span class="tool-target">${esc((ev.text || '').split('\n')[0].slice(0, 80))}</span>
+              <span class="disclosure-caret"></span>
+            </summary>
+            ${
+              ev.text
+                ? `<div class="msg-tool-body"><div class="tool-box"><pre class="msg-tool-pre">${esc(ev.text)}</pre></div></div>`
+                : ''
+            }
+          </details>
+        `);
+      }
+    }
+
+    if (stepItems.length > 0) {
+      blocks.push(`
+        <details class="step-group" ${isLive ? 'open' : ''}>
           <summary>
-            <span>${esc(p.id)}</span>
-            <span class="prov-count">${filtered.length} 个模型</span>
+            <span class="step-group-title">${esc(t().stepsLabel(Math.max(toolSteps, stepItems.length)))}</span>
+            <span class="disclosure-caret"></span>
           </summary>
-          <div class="prov-list">
-            ${filtered
-              .map((m) => {
-                const isActive = currentDefault === m.fullId;
-                const ctx = m.contextWindow ? `${Math.round(m.contextWindow / 1000)}k` : '';
-                return `
-                  <div class="model-row ${isActive ? 'active' : ''}" data-set-default="${esc(m.fullId)}">
-                    <span class="model-row-id">${esc(m.id)}</span>
-                    <span class="model-row-meta">${isActive ? '默认 ✓ · ' : ''}${esc(ctx)}</span>
-                  </div>
-                `;
-              })
-              .join('')}
-          </div>
+          <div class="step-group-body">${stepItems.join('')}</div>
         </details>
-      `;
-    })
-    .filter(Boolean)
-    .join('') || '<div class="empty-sm">没有匹配的模型</div>';
+      `);
+    }
 
-  cat.querySelectorAll<HTMLElement>('[data-set-default]').forEach((row) => {
-    row.onclick = () => {
-      $<HTMLSelectElement>('set-model').value = row.dataset.setDefault || '';
-      void saveSettings();
-    };
-  });
+    if (r.error) {
+      blocks.push(`<div class="msg-error">${esc(r.error)}</div>`);
+    }
+
+    const liveText = isLive
+      ? events
+          .filter((e) => e.kind === 'text')
+          .map((e) => e.text)
+          .join('')
+      : '';
+    const answerText = r.answer || liveText;
+    if (answerText) {
+      blocks.push(`<div class="msg-assistant ${isLive ? 'is-streaming' : ''}">${renderMarkdown(answerText)}</div>`);
+    }
+
+    const msgBox = $('detail-messages');
+    const nearBottom = msgBox.scrollHeight - msgBox.scrollTop - msgBox.clientHeight < 60;
+    msgBox.innerHTML = blocks.join('');
+    if (nearBottom || isLive) {
+      msgBox.scrollTop = msgBox.scrollHeight;
+    }
+  } catch (err: any) {
+    showBanner(err?.message || String(err), 'err');
+  }
 }
 
-function renderSettings(snap: Snapshot) {
-  $<HTMLSelectElement>('set-thinking').value = snap.effective.defaultThinking || 'high';
-  $<HTMLSelectElement>('set-perm').value = snap.effective.defaultPermissionMode || 'read-only';
-  $<HTMLInputElement>('set-concurrent').value = String(snap.effective.maxConcurrent || 4);
-  $<HTMLInputElement>('set-timeout').value = String(snap.effective.defaultTimeout || 900);
-  $<HTMLInputElement>('set-idle').value = String(snap.effective.idleTimeout ?? 300);
-  $<HTMLInputElement>('set-ext').checked = Boolean(snap.effective.enableExtensions);
-  $<HTMLInputElement>('set-skills').checked = Boolean(snap.effective.enableSkills);
-  $<HTMLInputElement>('set-rules').checked = Boolean(snap.effective.enableRules);
-
-  $<HTMLSelectElement>('direct-thinking').value = snap.effective.defaultThinking || 'high';
-  $<HTMLSelectElement>('direct-perm').value = snap.effective.defaultPermissionMode || 'read-only';
-
-  renderSettingsCatalog(snap);
+function hydrateSettingsForm(snap: Snapshot) {
+  selectedModelValue = snap.effective.defaultModel || null;
+  selectedPermValue = snap.effective.defaultPermissionMode || 'read-only';
+  renderModelPickerTitle();
+  renderModelPickerList();
+  renderPermOptions();
+  $<HTMLSelectElement>('default-thinking').value = snap.effective.defaultThinking || 'high';
+  $<HTMLInputElement>('max-concurrent').value = String(snap.effective.maxConcurrent || 4);
+  $<HTMLInputElement>('default-timeout').value = String(snap.effective.defaultTimeout || 900);
+  $<HTMLInputElement>('idle-timeout').value = String(snap.effective.idleTimeout ?? 300);
+  $<HTMLInputElement>('enable-extensions').checked = Boolean(snap.effective.enableExtensions);
+  $<HTMLInputElement>('enable-skills').checked = Boolean(snap.effective.enableSkills);
+  $<HTMLInputElement>('enable-rules').checked = Boolean(snap.effective.enableRules);
+  $<HTMLSelectElement>('new-run-perm').value = selectedPermValue;
 }
 
 function renderSnapshot(snap: Snapshot) {
   snapshot = snap;
-  const binEl = $('bin-meta');
-  binEl.classList.toggle('err', !snap.binary.ok);
-  binEl.textContent = snap.binary.ok ? `v${snap.binary.version || '?'}` : '未找到 omp';
-  binEl.title = snap.binary.ok ? snap.binary.binPath || '' : snap.binary.error || '';
-
-  updatePoolBadge(snap.pool);
+  updatePoolAndBadge(snap.runs, snap.pool);
   renderQuota(snap.quota);
-  populateModelSelects(snap);
-  renderSettings(snap);
+  populateNewRunModels(snap);
+  hydrateSettingsForm(snap);
+  renderEnvironment(snap);
   renderRunsList(snap.runs);
-
-  if (selectedRunId) {
-    const stillExists = snap.runs.some((r) => r.id === selectedRunId);
-    if (stillExists) {
-      void loadRunDetail(selectedRunId);
-    } else {
-      selectedRunId = null;
-      replySessionId = null;
-      renderComposerContext();
-      renderWelcome();
-    }
-  } else if (snap.runs.length > 0) {
-    selectedRunId = snap.runs[0].id;
-    renderRunsList(snap.runs);
-    void loadRunDetail(selectedRunId);
-  } else {
-    renderWelcome();
-  }
+  if (selectedRunId) void refreshDetail();
 }
 
-async function refreshSnapshot(refreshQuota = false) {
-  const snap = await callTool<Snapshot>('omp_ui_snapshot', { refresh_quota: refreshQuota });
-  if (snap) renderSnapshot(snap);
-}
-
-async function refreshRuns() {
-  const data = await callTool<{ runs: any[]; pool: Snapshot['pool'] }>('omp_ui_runs_list', { limit: 40 });
-  if (!data) return;
-  updatePoolBadge(data.pool);
-  renderRunsList(data.runs);
-  if (selectedRunId) {
-    const active = data.runs.find((r) => r.id === selectedRunId);
-    if (active && (active.status === 'running' || active.status === 'queued')) {
-      void loadRunDetail(selectedRunId);
-    }
-  }
-}
-
-async function saveSettings() {
-  const status = $('save-status');
-  status.textContent = '保存中…';
+async function refreshAll(refreshQuota = false) {
+  $('loading-bar').hidden = false;
   try {
-    const snap = await callTool<Snapshot>('omp_ui_save_settings', {
-      patch: {
-        defaultModel: $<HTMLSelectElement>('set-model').value || null,
-        defaultThinking: $<HTMLSelectElement>('set-thinking').value,
-        defaultPermissionMode: $<HTMLSelectElement>('set-perm').value,
-        maxConcurrent: Number($<HTMLInputElement>('set-concurrent').value),
-        defaultTimeout: Number($<HTMLInputElement>('set-timeout').value),
-        idleTimeout: Number($<HTMLInputElement>('set-idle').value),
-        enableExtensions: $<HTMLInputElement>('set-ext').checked,
-        enableSkills: $<HTMLInputElement>('set-skills').checked,
-        enableRules: $<HTMLInputElement>('set-rules').checked,
-      },
-    });
+    const snap = await callTool<Snapshot>('omp_ui_snapshot', { refresh_quota: refreshQuota });
     if (snap) renderSnapshot(snap);
-    status.textContent = '已保存 ✓';
-    setTimeout(() => (status.textContent = ''), 2000);
   } catch (err: any) {
-    status.textContent = err?.message || '保存失败';
+    showBanner(err?.message || String(err), 'err');
+  } finally {
+    $('loading-bar').hidden = true;
   }
 }
 
-async function sendDirectPrompt() {
-  const taskEl = $<HTMLTextAreaElement>('direct-task');
-  const task = taskEl.value.trim();
+async function pollRuns() {
+  try {
+    const data = await callTool<{ runs: any[]; pool: Snapshot['pool'] }>('omp_ui_runs_list', { limit: 40 });
+    if (!data) return;
+    if (snapshot) {
+      snapshot.runs = data.runs;
+      snapshot.pool = data.pool;
+    }
+    updatePoolAndBadge(data.runs, data.pool);
+    if (!selectedRunId) {
+      renderRunsList(data.runs);
+    } else {
+      const cur = data.runs.find((r) => r.id === selectedRunId);
+      if (cur && (cur.status === 'running' || cur.status === 'queued' || currentDetailRun?.status !== cur.status)) {
+        await refreshDetail();
+      }
+    }
+  } catch {
+    /* ignore transient poll error */
+  }
+}
+
+function switchTab(tab: 'agents' | 'settings') {
+  activeTab = tab;
+  $('tab-agents').classList.toggle('is-active', tab === 'agents');
+  $('tab-agents').setAttribute('aria-selected', String(tab === 'agents'));
+  $('tab-settings').classList.toggle('is-active', tab === 'settings');
+  $('tab-settings').setAttribute('aria-selected', String(tab === 'settings'));
+  $('view-agents').hidden = tab !== 'agents';
+  $('view-settings').hidden = tab !== 'settings';
+  if (tab === 'settings') $('main-topbar').hidden = false;
+}
+
+// ---------- Wire Events ----------
+
+$('tab-agents').onclick = () => switchTab('agents');
+$('tab-settings').onclick = () => switchTab('settings');
+
+$('lang-toggle').onclick = () => {
+  lang = lang === 'zh' ? 'en' : 'zh';
+  applyLabels();
+};
+
+$('refresh-btn').onclick = () => void refreshAll(true);
+$('mini-quota-refresh').onclick = () => void refreshAll(true);
+$('quota-refresh-btn').onclick = () => void refreshAll(true);
+
+$('new-run-toggle').onclick = () => {
+  const box = $('new-run-box');
+  box.hidden = !box.hidden;
+  if (!box.hidden) $<HTMLTextAreaElement>('new-run-task').focus();
+};
+
+$('new-run-cancel').onclick = () => {
+  $('new-run-box').hidden = true;
+};
+
+async function submitNewRun() {
+  const ta = $<HTMLTextAreaElement>('new-run-task');
+  const task = ta.value.trim();
   if (!task) return;
-  const btn = $<HTMLButtonElement>('btn-send');
+  const btn = $<HTMLButtonElement>('new-run-submit');
   btn.disabled = true;
   try {
-    const manualCwd = $<HTMLInputElement>('direct-cwd').value.trim();
     const res = await callTool<{ run_id: string }>('omp_ui_run_send', {
       task,
-      cwd: manualCwd || replyCwd || undefined,
-      model: $<HTMLSelectElement>('direct-model').value || undefined,
-      thinking: $<HTMLSelectElement>('direct-thinking').value || undefined,
-      permission_mode: $<HTMLSelectElement>('direct-perm').value || undefined,
-      session_id: replySessionId || undefined,
+      model: $<HTMLSelectElement>('new-run-model').value || undefined,
+      permission_mode: $<HTMLSelectElement>('new-run-perm').value || undefined,
+      cwd: $<HTMLInputElement>('new-run-cwd').value.trim() || undefined,
     });
-    taskEl.value = '';
-    selectedRunId = res.run_id;
-    await refreshRuns();
-    await loadRunDetail(res.run_id);
+    ta.value = '';
+    $('new-run-box').hidden = true;
+    await pollRuns();
+    await openDetail(res.run_id);
   } catch (err: any) {
-    alert(err?.message || String(err));
+    showBanner(err?.message || String(err), 'err');
   } finally {
     btn.disabled = false;
-    taskEl.focus();
   }
 }
 
-// ---------- Wire events ----------
-
-document.querySelectorAll<HTMLButtonElement>('.seg-btn').forEach((btn) => {
-  btn.onclick = () => {
-    document.querySelectorAll('.seg-btn').forEach((b) => b.classList.remove('active'));
-    document.querySelectorAll('.pane').forEach((p) => p.classList.remove('active'));
-    btn.classList.add('active');
-    $(`pane-${btn.dataset.tab}`).classList.add('active');
-  };
-});
-
-$('btn-refresh').onclick = () => void refreshSnapshot(true);
-
-$('btn-new-run').onclick = () => {
-  selectedRunId = null;
-  replySessionId = null;
-  replyCwd = null;
-  renderComposerContext();
-  if (snapshot) renderRunsList(snapshot.runs);
-  renderWelcome();
-  $<HTMLTextAreaElement>('direct-task').focus();
-};
-
-$('btn-detach-session').onclick = () => {
-  replySessionId = null;
-  renderComposerContext();
-};
-
-$('btn-toggle-cwd').onclick = () => {
-  const bar = $('cwd-bar');
-  bar.hidden = !bar.hidden;
-  $('btn-toggle-cwd').classList.toggle('active', !bar.hidden);
-  if (!bar.hidden) $<HTMLInputElement>('direct-cwd').focus();
-};
-
-$('direct-cwd').addEventListener('input', () => {
-  const v = $<HTMLInputElement>('direct-cwd').value.trim();
-  $('cwd-chip-text').textContent = v ? v.split(/[\\/]/).filter(Boolean).pop() || '目录' : '目录';
-});
-
-$('btn-send').onclick = () => void sendDirectPrompt();
-$('direct-task').addEventListener('keydown', (e: KeyboardEvent) => {
+$('new-run-submit').onclick = () => void submitNewRun();
+$('new-run-task').addEventListener('keydown', (e: KeyboardEvent) => {
   if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
     e.preventDefault();
-    void sendDirectPrompt();
+    void submitNewRun();
   }
 });
 
-$('btn-clear-runs').onclick = async () => {
+$('clear-runs-btn').onclick = async () => {
   await callTool('omp_ui_runs_clear');
-  selectedRunId = null;
-  replySessionId = null;
-  renderComposerContext();
-  renderWelcome();
-  await refreshRuns();
+  await pollRuns();
 };
 
-$('btn-save-settings').onclick = () => void saveSettings();
-$('btn-reset-settings').onclick = async () => {
-  const snap = await callTool<Snapshot>('omp_ui_reset_settings');
-  if (snap) renderSnapshot(snap);
-  $('save-status').textContent = '已恢复默认 ✓';
-  setTimeout(() => ($('save-status').textContent = ''), 2000);
+$('detail-back-btn').onclick = () => {
+  showListView();
+  if (snapshot) renderRunsList(snapshot.runs);
 };
 
-$('step-dec').onclick = () => {
-  const el = $<HTMLInputElement>('set-concurrent');
-  el.value = String(Math.max(1, (Number(el.value) || 4) - 1));
+$('detail-refresh-btn').onclick = () => void refreshDetail();
+
+$('detail-stop-btn').onclick = async () => {
+  if (!selectedRunId) return;
+  await callTool('omp_ui_run_stop', { run_id: selectedRunId });
+  await refreshDetail();
+  await pollRuns();
 };
-$('step-inc').onclick = () => {
-  const el = $<HTMLInputElement>('set-concurrent');
-  el.value = String(Math.min(8, (Number(el.value) || 4) + 1));
+
+$('detail-resume-btn').onclick = async () => {
+  const btn = $('detail-resume-btn');
+  const cmd = btn.dataset.cmd || '';
+  if (!cmd) return;
+  try {
+    await navigator.clipboard.writeText(cmd);
+    btn.textContent = t().copied;
+    setTimeout(() => (btn.textContent = t().copyTern), 1500);
+  } catch {
+    showBanner(cmd, 'info');
+  }
+};
+
+async function submitFollowup() {
+  const input = $<HTMLTextAreaElement>('followup-input');
+  const task = input.value.trim();
+  if (!task || !currentDetailRun) return;
+  const btn = $<HTMLButtonElement>('followup-send-btn');
+  btn.disabled = true;
+  try {
+    const res = await callTool<{ run_id: string }>('omp_ui_run_send', {
+      task,
+      cwd: currentDetailRun.cwd || undefined,
+      model: currentDetailRun.model && !String(currentDetailRun.model).startsWith('(') ? currentDetailRun.model : undefined,
+      thinking: currentDetailRun.thinking || undefined,
+      permission_mode: currentDetailRun.permissionMode || undefined,
+      session_id: currentDetailRun.sessionId || undefined,
+    });
+    input.value = '';
+    await pollRuns();
+    await openDetail(res.run_id);
+  } catch (err: any) {
+    showBanner(err?.message || String(err), 'err');
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+$('followup-send-btn').onclick = () => void submitFollowup();
+$('followup-input').addEventListener('keydown', (e: KeyboardEvent) => {
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+    e.preventDefault();
+    void submitFollowup();
+  }
+});
+
+// Model picker dropdown toggle
+$('model-picker-trigger').onclick = () => {
+  const panel = $('model-picker-panel');
+  const open = panel.hidden;
+  panel.hidden = !open;
+  $('model-picker-trigger').setAttribute('aria-expanded', String(open));
+  if (open) $<HTMLInputElement>('model-search').focus();
 };
 
 $('model-search').addEventListener('input', () => {
   modelSearchQuery = $<HTMLInputElement>('model-search').value;
-  if (snapshot) renderSettingsCatalog(snapshot);
+  renderModelPickerList();
 });
 
+$('settings-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const btn = $<HTMLButtonElement>('save-btn');
+  btn.disabled = true;
+  try {
+    const snap = await callTool<Snapshot>('omp_ui_save_settings', {
+      patch: {
+        defaultModel: selectedModelValue,
+        defaultThinking: $<HTMLSelectElement>('default-thinking').value,
+        defaultPermissionMode: selectedPermValue,
+        maxConcurrent: Number($<HTMLInputElement>('max-concurrent').value),
+        defaultTimeout: Number($<HTMLInputElement>('default-timeout').value),
+        idleTimeout: Number($<HTMLInputElement>('idle-timeout').value),
+        enableExtensions: $<HTMLInputElement>('enable-extensions').checked,
+        enableSkills: $<HTMLInputElement>('enable-skills').checked,
+        enableRules: $<HTMLInputElement>('enable-rules').checked,
+      },
+    });
+    if (snap) renderSnapshot(snap);
+    showBanner(t().savedOk, 'ok');
+  } catch (err: any) {
+    showBanner(err?.message || String(err), 'err');
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+$('reset-btn').onclick = async () => {
+  try {
+    const snap = await callTool<Snapshot>('omp_ui_reset_settings');
+    if (snap) renderSnapshot(snap);
+    showBanner(t().resetOk, 'ok');
+  } catch (err: any) {
+    showBanner(err?.message || String(err), 'err');
+  }
+};
+
+// Host theme sync
 app.onhostcontextchanged = (ctx) => {
   if (ctx.theme) applyDocumentTheme(ctx.theme);
   if (ctx.styles?.variables) applyHostStyleVariables(ctx.styles.variables);
@@ -701,21 +1022,18 @@ app.onhostcontextchanged = (ctx) => {
 
 app.ontoolresult = (result) => {
   const sc = result?.structuredContent as Snapshot | undefined;
-  if (sc && sc.providers && sc.effective) {
-    renderSnapshot(sc);
-  }
+  if (sc && sc.providers && sc.effective) renderSnapshot(sc);
 };
 
 async function boot() {
+  applyLabels();
   await app.connect();
   const ctx = app.getHostContext();
   if (ctx?.theme) applyDocumentTheme(ctx.theme);
   if (ctx?.styles?.variables) applyHostStyleVariables(ctx.styles.variables);
-  await refreshSnapshot(false);
+  await refreshAll(false);
   pollTimer = window.setInterval(() => {
-    if (document.visibilityState === 'visible') {
-      void refreshRuns();
-    }
+    if (document.visibilityState === 'visible') void pollRuns();
   }, 2500);
 }
 
