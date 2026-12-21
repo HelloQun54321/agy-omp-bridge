@@ -459,9 +459,11 @@ function renderMarkdownInto(container: HTMLElement, raw: string) {
       const tbody = document.createElement('tbody');
       while (i < lines.length && lines[i].includes('|') && lines[i].trim()) {
         const tr = document.createElement('tr');
-        for (const c of parseRow(lines[i])) {
+        const cells = parseRow(lines[i]);
+        const colCount = Math.max(headers.length, cells.length);
+        for (let ci = 0; ci < colCount; ci++) {
           const td = document.createElement('td');
-          td.appendChild(renderInlineMarkdown(c));
+          td.appendChild(renderInlineMarkdown(cells[ci] ?? ''));
           tr.appendChild(td);
         }
         tbody.appendChild(tr);
@@ -1131,6 +1133,19 @@ function updateStepItemEl(det: HTMLDetailsElement, item: StepItem) {
   const target = det.querySelector<HTMLElement>('.tool-target');
   if (target && target.textContent !== item.summary) target.textContent = item.summary;
 
+  const summaryEl = det.querySelector<HTMLElement>(':scope > summary');
+  if (summaryEl) {
+    const errMark = summaryEl.querySelector('.tool-state.is-err');
+    if (item.isError && !errMark) {
+      const st = document.createElement('span');
+      st.className = 'tool-state is-err';
+      st.textContent = '✕';
+      summaryEl.appendChild(st);
+    } else if (!item.isError && errMark) {
+      errMark.remove();
+    }
+  }
+
   const existingResultPre = det.querySelectorAll<HTMLElement>('.msg-tool-pre');
   const lastPre = existingResultPre[existingResultPre.length - 1];
   const needsRebuildBody =
@@ -1333,6 +1348,7 @@ async function refreshDetail() {
     $('detail-meta').textContent = meta;
 
     $('detail-stop-btn').hidden = !isLive;
+    $<HTMLButtonElement>('followup-send-btn').disabled = isLive;
     $<HTMLTextAreaElement>('followup-input').placeholder = isLive ? t().followupBusy : t().followupPlaceholder;
 
     const resumeBtn = $('detail-resume-btn');
@@ -1553,6 +1569,7 @@ async function submitFollowup() {
   const input = $<HTMLTextAreaElement>('followup-input');
   const task = input.value.trim();
   if (!task || !currentDetailRun) return;
+  if (currentDetailRun.status === 'running' || currentDetailRun.status === 'queued') return;
   const btn = $<HTMLButtonElement>('followup-send-btn');
   btn.disabled = true;
   try {

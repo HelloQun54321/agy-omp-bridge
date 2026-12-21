@@ -3,6 +3,7 @@
 
 import { randomBytes, createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
@@ -44,7 +45,8 @@ const runStore = new RunStore();
 
 // Global concurrency pool shared across all omp_run, omp_run_parallel, omp_start, and UI runs
 let activeSlots = 0;
-const slotQueue = [];
+const slotQueue = []; // Array<{ resolve: (acquired: boolean) => void }>
+let lastWorkspaceCwd = null;
 
 function getMaxConcurrent() {
   const { effective } = resolveEffectiveSettings();
@@ -55,9 +57,9 @@ function getMaxConcurrent() {
 function drainSlotQueue() {
   const limit = getMaxConcurrent();
   while (activeSlots < limit && slotQueue.length > 0) {
-    const next = slotQueue.shift();
+    const waiter = slotQueue.shift();
     activeSlots += 1;
-    next();
+    waiter.resolve(true);
   }
 }
 
@@ -65,11 +67,24 @@ function acquireSlot() {
   const limit = getMaxConcurrent();
   if (activeSlots < limit) {
     activeSlots += 1;
-    return Promise.resolve();
+    return { promise: Promise.resolve(true), cancelWait: () => {} };
   }
-  return new Promise((resolve) => {
-    slotQueue.push(resolve);
+  let waiter = null;
+  const promise = new Promise((resolve) => {
+    waiter = { resolve };
+    slotQueue.push(waiter);
   });
+  const cancelWait = () => {
+    if (!waiter) return;
+    const idx = slotQueue.indexOf(waiter);
+    if (idx >= 0) {
+      slotQueue.splice(idx, 1);
+      const r = waiter.resolve;
+      waiter = null;
+      r(false);
+    }
+  };
+  return { promise, cancelWait };
 }
 
 function releaseSlot() {
@@ -366,8 +381,14 @@ function resolveRunConfig(args, { isUi = false } = {}) {
   const task = typeof args?.task === 'string' ? args.task.trim() : '';
   if (!task) throw new Error('Missing required non-empty "task" string.');
 
-  const cwd = typeof args?.cwd === 'string' && args.cwd.trim() ? path.resolve(args.cwd.trim()) : process.cwd();
+  const fallbackCwd =
+    (lastWorkspaceCwd && existsSync(lastWorkspaceCwd) ? lastWorkspaceCwd : null) ||
+    (process.cwd() !== HERE && existsSync(process.cwd()) ? process.cwd() : homedir());
+  const cwd = typeof args?.cwd === 'string' && args.cwd.trim() ? path.resolve(args.cwd.trim()) : fallbackCwd;
   if (!existsSync(cwd)) throw new Error(`Working directory does not exist: ${cwd}`);
+  if (typeof args?.cwd === 'string' && args.cwd.trim() && cwd !== HERE) {
+    lastWorkspaceCwd = cwd;
+  }
 
   const canOverride = isUi || Boolean(effective.allowCallerOverride);
 
@@ -460,11 +481,13 @@ function executeManagedRun(args, { source = 'omp_run', requestId = null, progres
   }
 
   let handle = null;
+  let cancelQueueWait = null;
   let preCancelled = false;
   let progressStep = 0;
 
   const cancel = () => {
     preCancelled = true;
+    if (cancelQueueWait) cancelQueueWait();
     if (handle) handle.cancel();
   };
   activeHandles.set(runId, { cancel, requestId });
@@ -476,10 +499,12 @@ function executeManagedRun(args, { source = 'omp_run', requestId = null, progres
       if (activeSlots >= getMaxConcurrent()) {
         notifyProgress(progressToken, ++progressStep, `[${runId}] Queued (${activeSlots}/${getMaxConcurrent()} busy)…`);
       }
-      await acquireSlot();
-      slotAcquired = true;
+      const waitHandle = acquireSlot();
+      cancelQueueWait = waitHandle.cancelWait;
+      slotAcquired = await waitHandle.promise;
+      cancelQueueWait = null;
 
-      if (preCancelled) {
+      if (preCancelled || !slotAcquired) {
         const res = {
           ok: false,
           runId,

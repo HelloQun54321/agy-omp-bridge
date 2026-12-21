@@ -3,12 +3,21 @@
 
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SERVER = path.join(HERE, 'omp-mcp.mjs');
+const TEMP_DIR = mkdtempSync(path.join(tmpdir(), 'omp-bridge-selftest-'));
+const TEMP_SETTINGS = path.join(TEMP_DIR, 'settings.json');
+writeFileSync(
+  TEMP_SETTINGS,
+  JSON.stringify({ allowCallerOverride: true, maxConcurrent: 16, defaultPermissionMode: 'read-only' }, null, 2),
+  'utf8'
+);
 
 class McpClient {
   constructor() {
@@ -19,6 +28,11 @@ class McpClient {
       cwd: HERE,
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
+      env: {
+        ...process.env,
+        OMP_BRIDGE_SETTINGS: TEMP_SETTINGS,
+        OMP_BRIDGE_RUNS_DIR: path.join(TEMP_DIR, 'runs'),
+      },
     });
     this.proc.stderr.on('data', (d) => process.stderr.write(d));
     const rl = readline.createInterface({ input: this.proc.stdout });
@@ -142,7 +156,52 @@ try {
   assert.equal(waitRes.structuredContent.jobs[0].ok, true, 'Async job did not succeed');
   console.log(`   -> ${jobId}: ans=${JSON.stringify(waitRes.structuredContent.jobs[0].answer)}`);
 
+  console.log('6. Testing multi-turn session merge & caller-override enforcement...');
+  const sessionId = waitRes.structuredContent.jobs[0].sessionId;
+  assert(sessionId, 'Missing sessionId from async job');
+  const followRes = await client.request('tools/call', {
+    name: 'omp_run',
+    arguments: {
+      cwd: HERE,
+      session_id: sessionId,
+      model: 'opencode-go/muse-ember-1.1',
+      thinking: 'off',
+      permission_mode: 'read-only',
+      task: 'Reply with exactly: TURN2_OK',
+    },
+  });
+  assert(!followRes.isError, 'Follow-up omp_run failed');
+  assert.equal(followRes.structuredContent.runId, jobId, 'Expected multi-turn follow-up to reuse same runId');
+
+  // Now lock caller overrides and verify model override is ignored in favor of settings defaultModel
+  await client.request('tools/call', {
+    name: 'omp_ui_save_settings',
+    arguments: {
+      patch: {
+        allowCallerOverride: false,
+        defaultModel: 'opencode-go/muse-ember-1.1',
+        defaultThinking: 'off',
+        defaultPermissionMode: 'read-only',
+      },
+    },
+  });
+  const lockedRes = await client.request('tools/call', {
+    name: 'omp_run',
+    arguments: {
+      cwd: HERE,
+      model: 'opencode-go/deepseek-v4.1-flash',
+      task: 'Reply with exactly: LOCKED_OK',
+    },
+  });
+  assert(!lockedRes.isError, 'Locked omp_run failed');
+  assert(
+    String(lockedRes.structuredContent.model || '').includes('muse-ember-1.1'),
+    `Expected locked defaultModel muse-ember-1.1, got ${lockedRes.structuredContent.model}`
+  );
+  console.log(`   OK (multi-turn reused ${jobId}; locked override enforced ${lockedRes.structuredContent.model})`);
+
   console.log('\nALL SELFTESTS PASSED!');
 } finally {
   client.close();
+  rmSync(TEMP_DIR, { recursive: true, force: true });
 }
