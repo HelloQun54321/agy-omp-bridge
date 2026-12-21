@@ -125,13 +125,41 @@ function replyError(id, code, message, data) {
   send({ jsonrpc: '2.0', id, error: err });
 }
 
-function notifyProgress(progressToken, progress, message) {
+function notifyProgress(progressToken, progress, message, total = null) {
   if (progressToken === undefined || progressToken === null) return;
+  const params = { progressToken, progress, message };
+  if (typeof total === 'number' && Number.isFinite(total) && total > 0) {
+    params.total = total;
+  }
   send({
     jsonrpc: '2.0',
     method: 'notifications/progress',
-    params: { progressToken, progress, message },
+    params,
   });
+}
+
+function shortModelName(model) {
+  if (!model) return 'omp';
+  const s = String(model);
+  const idx = s.indexOf('/');
+  return idx >= 0 ? s.slice(idx + 1) : s;
+}
+
+function shortProgressTarget(raw, cwd) {
+  if (!raw) return '';
+  let s = String(raw).replace(/\s+/g, ' ').trim();
+  if (cwd) {
+    const normCwd = String(cwd).replace(/[\\/]+$/, '');
+    if (s.toLowerCase().startsWith(normCwd.toLowerCase())) {
+      s = s.slice(normCwd.length).replace(/^[\\/]+/, '');
+    }
+  }
+  s = s.replace(/\\/g, '/');
+  return s.length > 48 ? `${s.slice(0, 47)}…` : s;
+}
+
+function fmtElapsedSec(startedAt) {
+  return `${Math.max(0.1, (Date.now() - startedAt) / 1000).toFixed(1)}s`;
 }
 
 function logErr(line) {
@@ -432,7 +460,7 @@ function resolveRunConfig(args, { isUi = false } = {}) {
   };
 }
 
-function executeManagedRun(args, { source = 'omp_run', requestId = null, progressToken = null, appendToRunId = null } = {}) {
+function executeManagedRun(args, { source = 'omp_run', requestId = null, progressToken = null, onBatchProgress = null, appendToRunId = null } = {}) {
   const cfg = resolveRunConfig(args, { isUi: source === 'sidebar_ui' });
   const fp = fingerprint(cfg.task, cfg.cwd, cfg.model);
 
@@ -484,6 +512,16 @@ function executeManagedRun(args, { source = 'omp_run', requestId = null, progres
   let cancelQueueWait = null;
   let preCancelled = false;
   let progressStep = 0;
+  let latestToolCount = 0;
+  const runStartedAt = Date.now();
+
+  const emitProgress = (msg) => {
+    if (onBatchProgress) {
+      onBatchProgress(msg);
+    } else if (progressToken !== null && progressToken !== undefined) {
+      notifyProgress(progressToken, ++progressStep, msg);
+    }
+  };
 
   const cancel = () => {
     preCancelled = true;
@@ -497,7 +535,7 @@ function executeManagedRun(args, { source = 'omp_run', requestId = null, progres
     let heartbeat = null;
     try {
       if (activeSlots >= getMaxConcurrent()) {
-        notifyProgress(progressToken, ++progressStep, `[${runId}] Queued (${activeSlots}/${getMaxConcurrent()} busy)…`);
+        emitProgress(`◌ 排队中（${activeSlots} 运行 · ${slotQueue.length + 1} 等待）`);
       }
       const waitHandle = acquireSlot();
       cancelQueueWait = waitHandle.cancelWait;
@@ -523,17 +561,26 @@ function executeManagedRun(args, { source = 'omp_run', requestId = null, progres
       }
 
       runStore.update(runId, { status: 'running', startedAt: Date.now() });
-      notifyProgress(progressToken, ++progressStep, `[${runId}] Running omp (${cfg.model || 'default'})…`);
+      emitProgress(`▸ ${shortModelName(cfg.model)} · 启动中`);
 
       heartbeat = setInterval(() => {
-        notifyProgress(progressToken, ++progressStep, `[${runId}] omp still running…`);
+        const stepPart = latestToolCount > 0 ? ` · ${latestToolCount} 步` : '';
+        const phase = latestToolCount > 0 ? '执行中' : '思考中';
+        emitProgress(`▸ ${phase}${stepPart} · ${fmtElapsedSec(runStartedAt)}`);
       }, 15_000);
 
       handle = spawnOmpRun({
         ...cfg,
         runId,
-        onProgress: (msg) => {
-          notifyProgress(progressToken, ++progressStep, `[${runId}] ${msg}`);
+        onProgress: (info) => {
+          if (info && typeof info === 'object') {
+            latestToolCount = info.toolCount || latestToolCount + 1;
+            const target = shortProgressTarget(info.target, cfg.cwd);
+            const action = target ? `${info.tool} ${target}` : info.tool;
+            emitProgress(`▸ ${action} · ${latestToolCount} 步 · ${fmtElapsedSec(runStartedAt)}`);
+          } else if (typeof info === 'string' && info.trim()) {
+            emitProgress(`▸ ${info.trim()} · ${fmtElapsedSec(runStartedAt)}`);
+          }
         },
         onEvent: (ev) => {
           if (ev.kind === 'session' && ev.text) {
@@ -664,6 +711,19 @@ async function handleRunParallel(args, requestId, meta) {
   const items = Array.isArray(args?.tasks) ? args.tasks : [];
   if (items.length === 0) throw new Error('tasks must be a non-empty array.');
 
+  const total = items.length;
+  const progressToken = meta?.progressToken ?? null;
+  let doneCount = 0;
+  let subStep = 0;
+
+  const emitBatch = (detailMsg) => {
+    if (progressToken === null || progressToken === undefined) return;
+    subStep += 1;
+    // Smooth fractional progress between completed tasks while strictly staying below total until all finish
+    const frac = doneCount < total ? Math.min(total - 0.05, doneCount + Math.min(0.85, subStep * 0.06)) : total;
+    notifyProgress(progressToken, Number(frac.toFixed(2)), `[${doneCount}/${total}] ${detailMsg}`, total);
+  };
+
   const runs = items.map((item, idx) => {
     const label = item.id || `task_${idx + 1}`;
     const merged = {
@@ -677,10 +737,16 @@ async function handleRunParallel(args, requestId, meta) {
       const started = executeManagedRun(merged, {
         source: 'omp_run_parallel',
         requestId,
-        progressToken: meta?.progressToken ?? null,
+        onBatchProgress: emitBatch,
       });
-      return { label, promise: started.promise };
+      const tracked = started.promise.then((res) => {
+        doneCount += 1;
+        emitBatch(res.ok ? `✓ ${label} 完成` : `✕ ${label} 结束`);
+        return res;
+      });
+      return { label, promise: tracked };
     } catch (err) {
+      doneCount += 1;
       return {
         label,
         promise: Promise.resolve({
@@ -760,10 +826,15 @@ async function handleWait(args, _requestId, meta) {
   const jobs = ids.map((id) => backgroundJobs.get(id));
   const waitMs = args?.wait_timeout ? clampInt(args.wait_timeout, 600, 1, 1800) * 1000 : 0;
 
-  let progressStep = 0;
+  const waitStartedAt = Date.now();
   const hb = setInterval(() => {
     const doneCount = jobs.filter((j) => j.done).length;
-    notifyProgress(meta?.progressToken, ++progressStep, `Waiting on omp jobs (${doneCount}/${jobs.length} done)…`);
+    notifyProgress(
+      meta?.progressToken,
+      doneCount,
+      `[${doneCount}/${jobs.length}] ▸ 等待子代理 · ${fmtElapsedSec(waitStartedAt)}`,
+      jobs.length
+    );
   }, 10_000);
 
   try {
