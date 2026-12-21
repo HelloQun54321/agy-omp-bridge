@@ -270,7 +270,7 @@
                     <div class="setting-text">
                       <label for="max-concurrent" id="lbl-max-concurrent" class="setting-label">全局并发数</label>
                     </div>
-                    <div class="timeout-input-wrap">
+                    <div class="num-pill">
                       <input
                         id="max-concurrent"
                         name="maxConcurrent"
@@ -289,7 +289,7 @@
                     <div class="setting-text">
                       <label for="default-timeout" id="lbl-default-timeout" class="setting-label">单任务超时</label>
                     </div>
-                    <div class="timeout-input-wrap">
+                    <div class="num-pill has-unit">
                       <input
                         id="default-timeout"
                         name="defaultTimeout"
@@ -301,7 +301,7 @@
                         inputmode="numeric"
                         required
                       />
-                      <span class="dim-text">s</span>
+                      <span class="num-unit" aria-hidden="true">s</span>
                     </div>
                   </div>
 
@@ -310,7 +310,7 @@
                     <div class="setting-text">
                       <label for="idle-timeout" id="lbl-idle-timeout" class="setting-label">空闲超时</label>
                     </div>
-                    <div class="timeout-input-wrap">
+                    <div class="num-pill has-unit">
                       <input
                         id="idle-timeout"
                         name="idleTimeout"
@@ -323,7 +323,7 @@
                         placeholder="0"
                         required
                       />
-                      <span class="dim-text">s</span>
+                      <span class="num-unit" aria-hidden="true">s</span>
                     </div>
                   </div>
                 </div>
