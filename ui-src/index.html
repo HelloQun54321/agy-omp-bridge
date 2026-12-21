@@ -139,11 +139,6 @@
           <div id="detail-messages" class="detail-messages"></div>
 
           <div class="detail-bottom">
-            <div id="detail-live-indicator" class="live-indicator" hidden>
-              <span class="pulse-dot" aria-hidden="true"></span>
-              <span id="detail-live-text"></span>
-            </div>
-
             <div class="composer-card">
               <textarea
                 id="followup-input"
@@ -176,7 +171,6 @@
               <div class="section-head">
                 <div class="section-head-text">
                   <h2 id="quota-heading">OpenCode Go</h2>
-                  <p class="section-desc" data-desc="quota"></p>
                 </div>
                 <div class="section-head-right">
                   <span id="quota-updated" class="dim-text"></span>
@@ -197,7 +191,6 @@
                 <div class="section-head">
                   <div class="section-head-text">
                     <h2 id="model-heading">模型与执行</h2>
-                    <p class="section-desc" data-desc="model"></p>
                   </div>
                 </div>
 
@@ -207,7 +200,6 @@
                     <div class="setting-row-line">
                       <div class="setting-text">
                         <label for="model-picker-trigger" id="lbl-default-model" class="setting-label">默认模型</label>
-                        <span class="setting-desc" data-desc="defaultModel"></span>
                       </div>
                       <button
                         id="model-picker-trigger"
@@ -216,7 +208,7 @@
                         aria-expanded="false"
                         aria-controls="model-picker-panel"
                       >
-                        <span id="model-picker-title" class="picker-title">跟随 config.yml</span>
+                        <span id="model-picker-title" class="picker-title">自动</span>
                         <span class="picker-chevron" aria-hidden="true"></span>
                       </button>
                     </div>
@@ -226,7 +218,7 @@
                           <input
                             id="model-search"
                             type="search"
-                            placeholder="搜索模型或渠道…"
+                            placeholder="搜索模型…"
                             aria-label="Search models"
                             autocorrect="off"
                             autocapitalize="none"
@@ -242,7 +234,6 @@
                   <div class="setting-row">
                     <div class="setting-text">
                       <label for="default-thinking" id="lbl-default-thinking" class="setting-label">思考深度</label>
-                      <span class="setting-desc" data-desc="thinking"></span>
                     </div>
                     <select id="default-thinking" name="defaultThinking" class="setting-select">
                       <option value="off">off</option>
@@ -266,11 +257,18 @@
                     <div id="perm-options" class="seg-control" role="radiogroup" aria-labelledby="legend-perm"></div>
                   </div>
 
+                  <!-- Allow caller override switch -->
+                  <div class="setting-row">
+                    <div class="setting-text">
+                      <label for="allow-caller-override" id="lbl-allow-caller-override" class="setting-label">允许调用方覆盖</label>
+                    </div>
+                    <input id="allow-caller-override" name="allowCallerOverride" type="checkbox" switch />
+                  </div>
+
                   <!-- Concurrency -->
                   <div class="setting-row">
                     <div class="setting-text">
                       <label for="max-concurrent" id="lbl-max-concurrent" class="setting-label">全局并发数</label>
-                      <span class="setting-desc" data-desc="concurrent"></span>
                     </div>
                     <div class="timeout-input-wrap">
                       <input
@@ -290,7 +288,6 @@
                   <div class="setting-row">
                     <div class="setting-text">
                       <label for="default-timeout" id="lbl-default-timeout" class="setting-label">单任务超时</label>
-                      <span class="setting-desc" data-desc="timeout"></span>
                     </div>
                     <div class="timeout-input-wrap">
                       <input
@@ -312,7 +309,6 @@
                   <div class="setting-row">
                     <div class="setting-text">
                       <label for="idle-timeout" id="lbl-idle-timeout" class="setting-label">空闲超时</label>
-                      <span class="setting-desc" data-desc="idleTimeout"></span>
                     </div>
                     <div class="timeout-input-wrap">
                       <input
@@ -324,6 +320,7 @@
                         max="3600"
                         step="1"
                         inputmode="numeric"
+                        placeholder="0"
                         required
                       />
                       <span class="dim-text">s</span>
@@ -337,7 +334,6 @@
                 <div class="section-head">
                   <div class="section-head-text">
                     <h2 id="cap-heading">扩展与上下文</h2>
-                    <p class="section-desc" data-desc="cap"></p>
                   </div>
                 </div>
 
@@ -345,24 +341,21 @@
                   <div class="setting-rows">
                     <div class="setting-row">
                       <div class="setting-text">
-                        <label for="enable-extensions" id="lbl-enable-extensions" class="setting-label">启用 omp Extensions</label>
-                        <span class="setting-desc" data-desc="extensions"></span>
+                        <label for="enable-extensions" id="lbl-enable-extensions" class="setting-label">Extensions</label>
                       </div>
                       <input id="enable-extensions" name="enableExtensions" type="checkbox" switch />
                     </div>
 
                     <div class="setting-row">
                       <div class="setting-text">
-                        <label for="enable-skills" id="lbl-enable-skills" class="setting-label">加载 omp Skills</label>
-                        <span class="setting-desc" data-desc="skills"></span>
+                        <label for="enable-skills" id="lbl-enable-skills" class="setting-label">Skills</label>
                       </div>
                       <input id="enable-skills" name="enableSkills" type="checkbox" switch checked />
                     </div>
 
                     <div class="setting-row">
                       <div class="setting-text">
-                        <label for="enable-rules" id="lbl-enable-rules" class="setting-label">加载 omp Rules</label>
-                        <span class="setting-desc" data-desc="rules"></span>
+                        <label for="enable-rules" id="lbl-enable-rules" class="setting-label">Rules</label>
                       </div>
                       <input id="enable-rules" name="enableRules" type="checkbox" switch checked />
                     </div>
@@ -370,12 +363,11 @@
                 </div>
               </section>
 
-              <!-- 4. Environment & providers (AGY-style "Advanced ›" row) -->
+              <!-- 4. Environment & providers -->
               <section class="flat-section" aria-labelledby="env-heading">
                 <div class="section-head">
                   <div class="section-head-text">
                     <h2 id="env-heading">环境与渠道</h2>
-                    <p class="section-desc" data-desc="env"></p>
                   </div>
                 </div>
                 <div class="group-box">

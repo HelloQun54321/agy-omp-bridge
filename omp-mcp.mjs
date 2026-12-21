@@ -35,6 +35,7 @@ const SERVER_INSTRUCTIONS = [
   'Use omp_list_models to inspect authenticated omp models and configured roles.',
   'Use omp_run for a single synchronous task; use omp_run_parallel to run 2+ independent tasks truly in parallel within one MCP call (you can mix models such as opencode-go/deepseek-v4.1-flash and opencode-go/muse-ember-1.1); or use omp_start + omp_wait / omp_cancel for asynchronous background jobs.',
   'All workers share a single global concurrency pool (default 16, user-configurable with no hard upper cap; excess tasks queue automatically).',
+  'By default, OMP Bridge strictly enforces the user settings (model, thinking, permission_mode) and ignores caller overrides unless the user enables "Caller overrides" in Settings; omit model/thinking/permission_mode unless explicitly requested.',
   'Always pass cwd=<active workspace path> when working in a project. Pass session_id (from an earlier omp_run) with the same cwd to continue a session; returned session_id values can also be resumed interactively in Tern via `omp --resume <session_id>`.',
   'Avoid parallel writes to the same files: use permission_mode="read-only" for audits/research or isolate parallel writers by disjoint folders or git worktrees.',
 ].join(' ');
@@ -355,7 +356,7 @@ function buildToolsList() {
 
 // ---------- Core Execution Engine ----------
 
-function resolveRunConfig(args) {
+function resolveRunConfig(args, { isUi = false } = {}) {
   const { effective } = resolveEffectiveSettings();
   const catalog = loadOmpCatalog();
   const bin = getOmpBinInfo();
@@ -367,21 +368,27 @@ function resolveRunConfig(args) {
   const cwd = typeof args?.cwd === 'string' && args.cwd.trim() ? path.resolve(args.cwd.trim()) : process.cwd();
   if (!existsSync(cwd)) throw new Error(`Working directory does not exist: ${cwd}`);
 
-  const rawModel = typeof args?.model === 'string' && args.model.trim() ? args.model.trim() : effective.defaultModel || catalog.defaultRoleModel || null;
+  const canOverride = isUi || Boolean(effective.allowCallerOverride);
+
+  const rawModel =
+    canOverride && typeof args?.model === 'string' && args.model.trim()
+      ? args.model.trim()
+      : effective.defaultModel || catalog.defaultRoleModel || null;
   const parsedModel = stripThinkingSuffix(rawModel);
 
   const thinking =
-    typeof args?.thinking === 'string' && THINKING_LEVELS.includes(args.thinking.trim())
+    canOverride && typeof args?.thinking === 'string' && THINKING_LEVELS.includes(args.thinking.trim())
       ? args.thinking.trim()
       : parsedModel.thinking || effective.defaultThinking || catalog.defaultRoleThinking || 'high';
 
   const permissionMode =
-    typeof args?.permission_mode === 'string' && PERMISSION_MODES.includes(args.permission_mode.trim())
+    canOverride && typeof args?.permission_mode === 'string' && PERMISSION_MODES.includes(args.permission_mode.trim())
       ? args.permission_mode.trim()
       : effective.defaultPermissionMode || 'read-only';
 
   const sessionId = typeof args?.session_id === 'string' && args.session_id.trim() ? args.session_id.trim() : null;
-  const customTools = typeof args?.tools === 'string' && args.tools.trim() ? args.tools.trim() : null;
+  const customTools =
+    canOverride && typeof args?.tools === 'string' && args.tools.trim() ? args.tools.trim() : null;
   const timeoutSec = clampInt(args?.timeout, effective.defaultTimeout, MIN_TIMEOUT, MAX_TIMEOUT);
 
   return {
@@ -404,7 +411,7 @@ function resolveRunConfig(args) {
 }
 
 function executeManagedRun(args, { source = 'omp_run', requestId = null, progressToken = null } = {}) {
-  const cfg = resolveRunConfig(args);
+  const cfg = resolveRunConfig(args, { isUi: source === 'sidebar_ui' });
   const fp = fingerprint(cfg.task, cfg.cwd, cfg.model);
 
   if (cfg.sessionId && lockedSessions.has(cfg.sessionId)) {
@@ -556,7 +563,7 @@ async function handleListModels(args) {
   const lines = [];
   lines.push(`omp binary: ${bin.ok ? `${bin.binPath} (v${bin.version || '?'})` : `NOT FOUND (${bin.error})`}`);
   lines.push(
-    `Bridge defaults: model=${effective.defaultModel || catalog.defaultRoleModel || '(omp default)'} | thinking=${effective.defaultThinking} | permission=${effective.defaultPermissionMode} | maxConcurrent=${effective.maxConcurrent}`
+    `Bridge defaults: model=${effective.defaultModel || catalog.defaultRoleModel || '(omp default)'} | thinking=${effective.defaultThinking} | permission=${effective.defaultPermissionMode} | maxConcurrent=${effective.maxConcurrent} | allowCallerOverride=${effective.allowCallerOverride ? 'on' : 'off'}`
   );
   if (Object.keys(catalog.roles).length > 0) {
     const rolePairs = Object.entries(catalog.roles)

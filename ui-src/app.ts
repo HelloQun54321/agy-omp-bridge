@@ -31,13 +31,60 @@ interface Snapshot {
     enableExtensions: boolean;
     enableSkills: boolean;
     enableRules: boolean;
+    allowCallerOverride: boolean;
   };
   roles: Record<string, string>;
   providers: Array<{ id: string; authenticated: boolean; models: ModelItem[] }>;
-  quota: { ok: boolean; configured?: boolean; keySource: string | null; error: string | null; windows: QuotaWindow[]; fetchedAt?: number };
+  quota: {
+    ok: boolean;
+    configured?: boolean;
+    keySource: string | null;
+    error: string | null;
+    windows: QuotaWindow[];
+    fetchedAt?: number;
+  };
   pool: { active: number; max: number; queued: number };
   runs: Array<any>;
 }
+
+interface RawEvent {
+  id?: string;
+  ts?: number;
+  kind: string;
+  title?: string;
+  text?: string;
+  callId?: string;
+  input?: string;
+  result?: string;
+  isError?: boolean;
+  status?: string;
+}
+
+interface NormalizedToolStep {
+  key: string;
+  kind: 'tool';
+  title: string;
+  summary: string;
+  input: string;
+  result: string;
+  isError: boolean;
+  running: boolean;
+}
+
+interface NormalizedThinkingStep {
+  key: string;
+  kind: 'thinking';
+  text: string;
+  streaming: boolean;
+}
+
+type StepItem = NormalizedToolStep | NormalizedThinkingStep;
+
+type RenderSegment =
+  | { key: string; kind: 'user'; text: string }
+  | { key: string; kind: 'steps'; items: StepItem[]; isLive: boolean }
+  | { key: string; kind: 'assistant'; text: string; isStreaming: boolean }
+  | { key: string; kind: 'error'; text: string };
 
 type Lang = 'zh' | 'en';
 
@@ -48,48 +95,41 @@ const I18N = {
     langToggle: 'EN',
     newRun: '新建',
     cancel: '取消',
-    emptyRuns: '暂无子代理运行记录',
+    emptyRuns: '暂无子代理记录',
     groupRunning: '运行中',
     groupHistory: '历史记录',
-    newPlaceholder: '让 omp 执行任务（0 AGY Token）…',
+    newPlaceholder: '输入要交给 omp 执行的任务…',
     followupPlaceholder: '继续向 omp 追问…',
+    followupBusy: '运行中，点右上角停止可中断…',
     stop: '停止',
     copyTern: 'Tern 接管',
     copied: '已复制 ✓',
-    runningLive: 'omp 正在执行…',
     thinkingLabel: '思考过程',
+    thinkingLive: '正在思考…',
     stepsLabel: (n: number) => `已执行 ${n} 个步骤`,
-    quotaDesc: '实时查询 OpenCode Go 订阅 5 小时 / 每周 / 每月使用率',
+    stepsLive: (n: number) => `正在执行（${n} 步）`,
+    toolInput: '输入',
+    toolOutput: '输出',
     modelHeading: '模型与执行',
-    modelDesc: '控制 AGY 调用 omp 时的默认模型、思考深度、权限与并发限流',
     lblDefaultModel: '默认模型',
-    descDefaultModel: '未显式指定 model 时使用，选“自动”则跟随 ~/.omp/agent/config.yml',
-    autoModel: '自动（跟随 config.yml）',
+    autoModel: '自动（config.yml）',
     lblThinking: '思考深度',
-    descThinking: '传递给 omp 的 --thinking 档位',
     lblPerm: '权限模式',
     permLabels: { 'read-only': '只读', 'workspace-write': '工作区读写', full: '完全继承' } as Record<string, string>,
     permDescs: {
-      'read-only': '仅启用 read / glob / grep / find / web_search，适合安全审查与调研',
-      'workspace-write': '允许读写文件、运行 bash 命令与任务管理，不加载交互 ask',
-      full: '完整继承本机 omp 默认工具与 MCP 配置',
+      'read-only': '仅只读与搜索',
+      'workspace-write': '允许读写文件与运行命令',
+      full: '完整继承本机工具与 MCP',
     } as Record<string, string>,
+    lblAllowOverride: '允许调用方覆盖',
     lblConcurrent: '全局并发数',
-    descConcurrent: '同时运行的 omp 子代理数（默认 16，无上限限制，超出自动排队）',
     lblTimeout: '单任务超时',
-    descTimeout: '总执行时间上限（10–1800 秒），超时清理整棵进程树',
     lblIdle: '空闲超时',
-    descIdle: '无任何流式输出达到阈值即中止，填 0 关闭',
     capHeading: '扩展与上下文',
-    capDesc: '控制无头 omp 进程加载哪些本机配置',
-    lblExt: '启用 omp Extensions',
-    descExt: '默认关闭，避免后台子代理触发交互式或壁纸扩展',
-    lblSkills: '加载 omp Skills',
-    descSkills: '允许子代理发现并使用本机 omp Skills',
-    lblRules: '加载 omp Rules',
-    descRules: '沿用本机与项目级规则约束',
+    lblExt: 'Extensions',
+    lblSkills: 'Skills',
+    lblRules: 'Rules',
     envHeading: '环境与渠道',
-    envDesc: '本机 omp 可执行文件与已鉴权渠道状态',
     summaryAdv: '运行环境与已发现渠道',
     colProvider: '渠道',
     colAuth: '鉴权',
@@ -113,45 +153,38 @@ const I18N = {
     emptyRuns: 'No subagent runs',
     groupRunning: 'Running',
     groupHistory: 'History',
-    newPlaceholder: 'Ask omp to run a task (0 AGY tokens)…',
+    newPlaceholder: 'Ask omp to run a task…',
     followupPlaceholder: 'Ask omp a follow-up…',
+    followupBusy: 'Running… click Stop to interrupt',
     stop: 'Stop',
     copyTern: 'Tern',
     copied: 'Copied ✓',
-    runningLive: 'omp is running…',
-    thinkingLabel: 'Thinking',
+    thinkingLabel: 'Thought',
+    thinkingLive: 'Thinking…',
     stepsLabel: (n: number) => `Ran ${n} steps`,
-    quotaDesc: 'Live OpenCode Go 5h / weekly / monthly subscription utilization',
+    stepsLive: (n: number) => `Working (${n} steps)`,
+    toolInput: 'Input',
+    toolOutput: 'Output',
     modelHeading: 'Model & Execution',
-    modelDesc: 'Defaults for headless omp workers, thinking effort, permissions & concurrency pool',
     lblDefaultModel: 'Model',
-    descDefaultModel: 'Used when AGY omits model; Auto follows ~/.omp/agent/config.yml',
     autoModel: 'Auto (config.yml)',
     lblThinking: 'Thinking',
-    descThinking: 'Value passed to omp --thinking',
     lblPerm: 'Permission',
     permLabels: { 'read-only': 'Read-only', 'workspace-write': 'Write', full: 'Full' } as Record<string, string>,
     permDescs: {
-      'read-only': 'read / glob / grep / find / web_search only; safe for audits & research',
-      'workspace-write': 'Allows file edits, bash, and search tools without interactive prompts',
-      full: 'Inherits full local omp built-in tools and configured MCP servers',
+      'read-only': 'Read & search only',
+      'workspace-write': 'Edit files & run shell commands',
+      full: 'Full local tools & MCP',
     } as Record<string, string>,
+    lblAllowOverride: 'Caller overrides',
     lblConcurrent: 'Max concurrency',
-    descConcurrent: 'Simultaneous omp workers (default 16, no hard upper cap; excess queues automatically)',
     lblTimeout: 'Timeout',
-    descTimeout: 'Wall-clock limit per run (10–1800s); kills process tree on timeout',
     lblIdle: 'Idle timeout',
-    descIdle: 'Abort when no stream activity arrives (0 to disable)',
     capHeading: 'Extensions & Context',
-    capDesc: 'Control what local omp context headless workers load',
-    lblExt: 'Enable omp Extensions',
-    descExt: 'Off by default so headless workers skip interactive/UI extensions',
-    lblSkills: 'Load omp Skills',
-    descSkills: 'Allow headless workers to discover local omp Skills',
-    lblRules: 'Load omp Rules',
-    descRules: 'Apply user & workspace rules',
+    lblExt: 'Extensions',
+    lblSkills: 'Skills',
+    lblRules: 'Rules',
     envHeading: 'Environment',
-    envDesc: 'Detected local omp binary and authenticated providers',
     summaryAdv: 'Environment & Providers',
     colProvider: 'Provider',
     colAuth: 'Auth',
@@ -178,10 +211,21 @@ let currentDetailRun: any = null;
 let selectedModelValue: string | null = null;
 let selectedPermValue = 'read-only';
 let modelSearchQuery = '';
+
 let pollTimer: number | null = null;
+let pollInFlight = false;
+let detailPollTick = 0;
+
 let inlineStatusTimer: number | null = null;
 let saveBtnTimer: number | null = null;
 let resetBtnTimer: number | null = null;
+
+// Incremental detail rendering state
+let lastDetailRunId: string | null = null;
+let lastDetailSig = '';
+let lastRenderedSegments: RenderSegment[] = [];
+const userDetailsPref = new Map<string, boolean>();
+const segmentElMap = new Map<string, HTMLElement>();
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const t = () => I18N[lang];
@@ -283,76 +327,215 @@ function showInlineError(msg: string) {
   console.error('[omp-bridge]', msg);
 }
 
-function renderMarkdown(md: string): string {
-  const src = String(md || '').replace(/\r\n/g, '\n');
-  const codeBlocks: string[] = [];
-  const withPlaceholders = src.replace(/```([A-Za-z0-9_-]*)\n([\s\S]*?)```/g, (_m, _lang, code) => {
-    const idx = codeBlocks.length;
-    codeBlocks.push(`<pre><code>${esc(code.replace(/\n$/, ''))}</code></pre>`);
-    return `\u0000CODE_${idx}\u0000`;
-  });
+// ---------- Full Safe DOM Markdown Renderer ----------
 
-  const inline = (line: string) => {
-    let out = esc(line);
-    out = out.replace(/`([^`]+)`/g, (_m, c) => `<code>${c}</code>`);
-    out = out.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
-    return out;
-  };
-
-  const lines = withPlaceholders.split('\n');
-  const html: string[] = [];
-  let inUl = false;
-  let para: string[] = [];
-
-  const flushPara = () => {
-    if (para.length) {
-      html.push(`<p>${para.map(inline).join('<br/>')}</p>`);
-      para = [];
+function renderInlineMarkdown(text: string): DocumentFragment {
+  const frag = document.createDocumentFragment();
+  const re = /(`[^`\n]+`|\*\*[^*\n]+\*\*|~~[^~\n]+~~|\*[^*\n]+\*|\[([^\]]+)\]\((https?:\/\/[^\s)]+)\))/g;
+  let last = 0;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text)) !== null) {
+    if (m.index > last) {
+      frag.appendChild(document.createTextNode(text.slice(last, m.index)));
     }
-  };
-  const closeUl = () => {
-    if (inUl) {
-      html.push('</ul>');
-      inUl = false;
+    const tok = m[0];
+    if (tok.startsWith('`')) {
+      const code = document.createElement('code');
+      code.textContent = tok.slice(1, -1);
+      frag.appendChild(code);
+    } else if (tok.startsWith('**')) {
+      const strong = document.createElement('strong');
+      strong.appendChild(renderInlineMarkdown(tok.slice(2, -2)));
+      frag.appendChild(strong);
+    } else if (tok.startsWith('~~')) {
+      const del = document.createElement('del');
+      del.appendChild(renderInlineMarkdown(tok.slice(2, -2)));
+      frag.appendChild(del);
+    } else if (tok.startsWith('*')) {
+      const em = document.createElement('em');
+      em.appendChild(renderInlineMarkdown(tok.slice(1, -1)));
+      frag.appendChild(em);
+    } else if (m[2] && m[3]) {
+      const a = document.createElement('a');
+      a.textContent = m[2];
+      a.href = m[3];
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+      a.onclick = (e) => {
+        e.preventDefault();
+        void app.openLink({ url: m![3] }).catch(() => window.open(m![3], '_blank', 'noopener'));
+      };
+      frag.appendChild(a);
+    } else {
+      frag.appendChild(document.createTextNode(tok));
     }
-  };
-
-  for (const line of lines) {
-    const cm = /^\u0000CODE_(\d+)\u0000$/.exec(line.trim());
-    if (cm) {
-      flushPara();
-      closeUl();
-      html.push(codeBlocks[Number(cm[1])]);
-      continue;
-    }
-    if (!line.trim()) {
-      flushPara();
-      closeUl();
-      continue;
-    }
-    const h = /^(#{1,4})\s+(.+)$/.exec(line);
-    if (h) {
-      flushPara();
-      closeUl();
-      html.push(`<h${h[1].length}>${inline(h[2])}</h${h[1].length}>`);
-      continue;
-    }
-    const li = /^\s*[-*]\s+(.+)$/.exec(line);
-    if (li) {
-      flushPara();
-      if (!inUl) {
-        html.push('<ul>');
-        inUl = true;
-      }
-      html.push(`<li>${inline(li[1])}</li>`);
-      continue;
-    }
-    closeUl();
-    para.push(line);
+    last = re.lastIndex;
   }
-  flushPara();
-  closeUl();
-  return html.join('');
+  if (last < text.length) {
+    frag.appendChild(document.createTextNode(text.slice(last)));
+  }
+  return frag;
+}
+
+function renderMarkdownInto(container: HTMLElement, raw: string) {
+  container.textContent = '';
+  const lines = String(raw || '').replace(/\r\n/g, '\n').split('\n');
+  let i = 0;
+
+  while (i < lines.length) {
+    const line = lines[i];
+    const trimmed = line.trim();
+
+    // Fenced code block (supports unclosed streaming blocks)
+    if (/^```/.test(trimmed)) {
+      const codeLines: string[] = [];
+      i++;
+      while (i < lines.length && !/^```/.test(lines[i].trim())) {
+        codeLines.push(lines[i]);
+        i++;
+      }
+      if (i < lines.length) i++;
+      const pre = document.createElement('pre');
+      const code = document.createElement('code');
+      code.textContent = codeLines.join('\n');
+      pre.appendChild(code);
+      container.appendChild(pre);
+      continue;
+    }
+
+    if (!trimmed) {
+      i++;
+      continue;
+    }
+
+    // Horizontal rule
+    if (/^([-*_])\1{2,}$/.test(trimmed)) {
+      container.appendChild(document.createElement('hr'));
+      i++;
+      continue;
+    }
+
+    // Headings H1-H6
+    const hMatch = /^(#{1,6})\s+(.+)$/.exec(trimmed);
+    if (hMatch) {
+      const h = document.createElement(`h${hMatch[1].length}`);
+      h.appendChild(renderInlineMarkdown(hMatch[2].trim()));
+      container.appendChild(h);
+      i++;
+      continue;
+    }
+
+    // GFM Table
+    if (
+      line.includes('|') &&
+      i + 1 < lines.length &&
+      /^\s*\|?[\s:-]+\|[\s|:-]*$/.test(lines[i + 1])
+    ) {
+      const parseRow = (r: string) =>
+        r
+          .trim()
+          .replace(/^\|/, '')
+          .replace(/\|$/, '')
+          .split('|')
+          .map((c) => c.trim());
+      const headers = parseRow(line);
+      i += 2;
+
+      const wrap = document.createElement('div');
+      wrap.className = 'md-table-wrap';
+      const tbl = document.createElement('table');
+      const thead = document.createElement('thead');
+      const trH = document.createElement('tr');
+      for (const h of headers) {
+        const th = document.createElement('th');
+        th.appendChild(renderInlineMarkdown(h));
+        trH.appendChild(th);
+      }
+      thead.appendChild(trH);
+      tbl.appendChild(thead);
+
+      const tbody = document.createElement('tbody');
+      while (i < lines.length && lines[i].includes('|') && lines[i].trim()) {
+        const tr = document.createElement('tr');
+        for (const c of parseRow(lines[i])) {
+          const td = document.createElement('td');
+          td.appendChild(renderInlineMarkdown(c));
+          tr.appendChild(td);
+        }
+        tbody.appendChild(tr);
+        i++;
+      }
+      tbl.appendChild(tbody);
+      wrap.appendChild(tbl);
+      container.appendChild(wrap);
+      continue;
+    }
+
+    // Blockquote
+    if (/^\s*>\s?/.test(line)) {
+      const qLines: string[] = [];
+      while (i < lines.length && /^\s*>\s?/.test(lines[i])) {
+        qLines.push(lines[i].replace(/^\s*>\s?/, ''));
+        i++;
+      }
+      const bq = document.createElement('blockquote');
+      qLines.forEach((ql, idx) => {
+        if (idx > 0) bq.appendChild(document.createElement('br'));
+        bq.appendChild(renderInlineMarkdown(ql));
+      });
+      container.appendChild(bq);
+      continue;
+    }
+
+    // Unordered list
+    if (/^\s*[-*•]\s+/.test(line)) {
+      const ul = document.createElement('ul');
+      while (i < lines.length && /^\s*[-*•]\s+/.test(lines[i])) {
+        const li = document.createElement('li');
+        li.appendChild(renderInlineMarkdown(lines[i].replace(/^\s*[-*•]\s+/, '')));
+        ul.appendChild(li);
+        i++;
+      }
+      container.appendChild(ul);
+      continue;
+    }
+
+    // Ordered list
+    if (/^\s*\d+\.\s+/.test(line)) {
+      const ol = document.createElement('ol');
+      while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
+        const li = document.createElement('li');
+        li.appendChild(renderInlineMarkdown(lines[i].replace(/^\s*\d+\.\s+/, '')));
+        ol.appendChild(li);
+        i++;
+      }
+      container.appendChild(ol);
+      continue;
+    }
+
+    // Paragraph
+    const pLines: string[] = [];
+    while (
+      i < lines.length &&
+      lines[i].trim() &&
+      !/^```/.test(lines[i].trim()) &&
+      !/^(#{1,6})\s+/.test(lines[i].trim()) &&
+      !/^\s*[-*•]\s+/.test(lines[i]) &&
+      !/^\s*\d+\.\s+/.test(lines[i]) &&
+      !/^\s*>\s?/.test(lines[i]) &&
+      !/^([-*_])\1{2,}$/.test(lines[i].trim()) &&
+      !(lines[i].includes('|') && i + 1 < lines.length && /^\s*\|?[\s:-]+\|[\s|:-]*$/.test(lines[i + 1]))
+    ) {
+      pLines.push(lines[i]);
+      i++;
+    }
+    const p = document.createElement('p');
+    pLines.forEach((pl, idx) => {
+      if (idx > 0) p.appendChild(document.createElement('br'));
+      p.appendChild(renderInlineMarkdown(pl));
+    });
+    container.appendChild(p);
+  }
 }
 
 async function callTool<T = any>(name: string, args: Record<string, unknown> = {}): Promise<T> {
@@ -373,15 +556,16 @@ function applyLabels() {
   $('new-run-cancel').textContent = L.cancel;
   $('agents-empty-title').textContent = L.emptyRuns;
   $<HTMLTextAreaElement>('new-run-task').placeholder = L.newPlaceholder;
-  $<HTMLTextAreaElement>('followup-input').placeholder = L.followupPlaceholder;
+  const isLive = Boolean(currentDetailRun && (currentDetailRun.status === 'running' || currentDetailRun.status === 'queued'));
+  $<HTMLTextAreaElement>('followup-input').placeholder = isLive ? L.followupBusy : L.followupPlaceholder;
   $('detail-stop-btn').textContent = L.stop;
   $('detail-resume-btn').textContent = L.copyTern;
-  $('detail-live-text').textContent = L.runningLive;
 
   $('model-heading').textContent = L.modelHeading;
   $('lbl-default-model').textContent = L.lblDefaultModel;
   $('lbl-default-thinking').textContent = L.lblThinking;
   $('legend-perm').textContent = L.lblPerm;
+  $('lbl-allow-caller-override').textContent = L.lblAllowOverride;
   $('lbl-max-concurrent').textContent = L.lblConcurrent;
   $('lbl-default-timeout').textContent = L.lblTimeout;
   $('lbl-idle-timeout').textContent = L.lblIdle;
@@ -397,28 +581,10 @@ function applyLabels() {
   $('reset-btn').textContent = L.reset;
   $('save-btn').textContent = L.save;
 
-  const descMap: Record<string, string> = {
-    quota: L.quotaDesc,
-    model: L.modelDesc,
-    defaultModel: L.descDefaultModel,
-    thinking: L.descThinking,
-    concurrent: L.descConcurrent,
-    timeout: L.descTimeout,
-    idleTimeout: L.descIdle,
-    cap: L.capDesc,
-    extensions: L.descExt,
-    skills: L.descSkills,
-    rules: L.descRules,
-    env: L.envDesc,
-  };
-  document.querySelectorAll<HTMLElement>('[data-desc]').forEach((el) => {
-    const k = el.dataset.desc || '';
-    if (k in descMap) el.textContent = descMap[k];
-  });
-
   renderPermOptions();
   if (snapshot) {
     renderQuota(snapshot.quota);
+    renderModelPickerTitle();
     renderModelPickerList();
     renderEnvironment(snapshot);
     renderRunsList(snapshot.runs);
@@ -687,26 +853,450 @@ function renderRunsList(runs: any[]) {
   });
 }
 
+// ---------- Incremental Streaming Detail View ----------
+
+function buildDetailSegments(r: any, rawEvents: RawEvent[]): RenderSegment[] {
+  const isLive = r.status === 'running' || r.status === 'queued';
+  const segments: RenderSegment[] = [{ key: 'user-0', kind: 'user', text: String(r.task || '') }];
+
+  // Pass 1: Normalize legacy unmerged tool_result / tool_error into matching tool items
+  const normalized: Array<
+    | { kind: 'thinking'; key: string; text: string }
+    | { kind: 'tool'; key: string; title: string; summary: string; input: string; result: string; isError: boolean; running: boolean }
+    | { kind: 'text'; key: string; text: string }
+  > = [];
+
+  for (let idx = 0; idx < rawEvents.length; idx++) {
+    const ev = rawEvents[idx];
+    if (!ev) continue;
+    const evKey = ev.id || `ev-${idx}`;
+
+    if (ev.kind === 'thinking') {
+      const txt = String(ev.text || '');
+      if (!txt.trim()) continue;
+      const prev = normalized[normalized.length - 1];
+      if (prev && prev.kind === 'thinking') {
+        prev.text += txt;
+      } else {
+        normalized.push({ kind: 'thinking', key: `think-${evKey}`, text: txt });
+      }
+    } else if (ev.kind === 'tool') {
+      const hasResult = typeof ev.result === 'string';
+      normalized.push({
+        kind: 'tool',
+        key: `tool-${ev.callId || evKey}`,
+        title: ev.title || 'tool',
+        summary: String(ev.text || '').split('\n')[0].trim(),
+        input: String(ev.input || ev.text || ''),
+        result: hasResult ? String(ev.result) : '',
+        isError: Boolean(ev.isError),
+        running: ev.status === 'running' && !hasResult && isLive,
+      });
+    } else if (ev.kind === 'tool_result' || ev.kind === 'tool_error') {
+      // Legacy run log fallback: merge into nearest preceding tool without result
+      let merged = false;
+      for (let j = normalized.length - 1; j >= 0; j--) {
+        const cand = normalized[j];
+        if (cand.kind === 'tool' && !cand.result && (!ev.title || cand.title === ev.title)) {
+          cand.result = String(ev.text || '');
+          cand.isError = ev.kind === 'tool_error';
+          cand.running = false;
+          merged = true;
+          break;
+        }
+      }
+      if (!merged && ev.text) {
+        normalized.push({
+          kind: 'tool',
+          key: `tool-legacy-${evKey}`,
+          title: ev.title || 'tool',
+          summary: String(ev.text).split('\n')[0].slice(0, 80),
+          input: '',
+          result: String(ev.text),
+          isError: ev.kind === 'tool_error',
+          running: false,
+        });
+      }
+    } else if (ev.kind === 'text') {
+      const txt = String(ev.text || '');
+      if (!txt) continue;
+      const prev = normalized[normalized.length - 1];
+      if (prev && prev.kind === 'text') {
+        prev.text += txt;
+      } else {
+        normalized.push({ kind: 'text', key: `text-${evKey}`, text: txt });
+      }
+    }
+  }
+
+  // Pass 2: Group consecutive thinking/tool items into clean chronological step-groups
+  let stepGroupIdx = 0;
+  let assistantIdx = 0;
+  let pendingSteps: StepItem[] = [];
+
+  const flushSteps = (isTailLive: boolean) => {
+    if (pendingSteps.length === 0) return;
+    const key = `steps-${stepGroupIdx++}`;
+    segments.push({ key, kind: 'steps', items: pendingSteps, isLive: isTailLive });
+    pendingSteps = [];
+  };
+
+  for (let i = 0; i < normalized.length; i++) {
+    const item = normalized[i];
+    const isLast = i === normalized.length - 1;
+    if (item.kind === 'thinking') {
+      pendingSteps.push({
+        key: item.key,
+        kind: 'thinking',
+        text: item.text,
+        streaming: isLive && isLast,
+      });
+    } else if (item.kind === 'tool') {
+      pendingSteps.push({
+        key: item.key,
+        kind: 'tool',
+        title: item.title,
+        summary: item.summary,
+        input: item.input,
+        result: item.result,
+        isError: item.isError,
+        running: item.running,
+      });
+    } else if (item.kind === 'text') {
+      flushSteps(false);
+      segments.push({
+        key: `assistant-${assistantIdx++}`,
+        kind: 'assistant',
+        text: item.text,
+        isStreaming: isLive && isLast,
+      });
+    }
+  }
+  flushSteps(isLive);
+
+  // If completed with a final answer that wasn't already mirrored as the final assistant segment
+  if (!isLive && r.answer) {
+    const lastSeg = segments[segments.length - 1];
+    if (lastSeg && lastSeg.kind === 'assistant') {
+      if (r.answer.length > lastSeg.text.length) {
+        lastSeg.text = r.answer;
+      }
+      lastSeg.isStreaming = false;
+    } else {
+      segments.push({
+        key: `assistant-final`,
+        kind: 'assistant',
+        text: String(r.answer),
+        isStreaming: false,
+      });
+    }
+  }
+
+  if (r.error) {
+    segments.push({ key: 'error-0', kind: 'error', text: String(r.error) });
+  }
+
+  return segments;
+}
+
+function bindDetailsPref(det: HTMLDetailsElement, key: string, defaultOpen: boolean) {
+  const pref = userDetailsPref.has(key) ? userDetailsPref.get(key)! : defaultOpen;
+  det.open = pref;
+  det.addEventListener('toggle', () => {
+    userDetailsPref.set(key, det.open);
+  });
+}
+
+function buildStepItemEl(item: StepItem): HTMLDetailsElement {
+  const L = t();
+  if (item.kind === 'thinking') {
+    const det = document.createElement('details');
+    det.className = `msg-thinking${item.streaming ? ' is-streaming' : ''}`;
+    det.dataset.stepKey = item.key;
+    bindDetailsPref(det, item.key, item.streaming);
+
+    const sum = document.createElement('summary');
+    const lbl = document.createElement('span');
+    lbl.textContent = item.streaming ? L.thinkingLive : L.thinkingLabel;
+    const caret = document.createElement('span');
+    caret.className = 'disclosure-caret';
+    sum.append(lbl, caret);
+
+    const body = document.createElement('div');
+    body.className = `msg-thinking-body${item.streaming ? ' is-streaming' : ''}`;
+    body.textContent = item.text;
+
+    det.append(sum, body);
+    return det;
+  }
+
+  // Tool call card (input + output unified into one row)
+  const det = document.createElement('details');
+  det.className = `msg-tool${item.isError ? ' is-error' : ''}${item.running ? ' is-running' : ''}`;
+  det.dataset.stepKey = item.key;
+  bindDetailsPref(det, item.key, false);
+
+  const sum = document.createElement('summary');
+  const verb = document.createElement('span');
+  verb.className = 'tool-verb';
+  verb.textContent = item.title;
+  const target = document.createElement('span');
+  target.className = 'tool-target';
+  target.textContent = item.summary;
+  const caret = document.createElement('span');
+  caret.className = 'disclosure-caret';
+  sum.append(verb, target, caret);
+
+  if (item.isError) {
+    const st = document.createElement('span');
+    st.className = 'tool-state is-err';
+    st.textContent = '✕';
+    sum.appendChild(st);
+  }
+
+  det.appendChild(sum);
+
+  if (item.input || item.result) {
+    const body = document.createElement('div');
+    body.className = 'msg-tool-body';
+    const box = document.createElement('div');
+    box.className = 'tool-box';
+
+    if (item.input && item.input !== '{}') {
+      const hIn = document.createElement('div');
+      hIn.className = 'tool-box-head';
+      hIn.textContent = L.toolInput;
+      const preIn = document.createElement('pre');
+      preIn.className = 'msg-tool-pre';
+      preIn.textContent = item.input;
+      box.append(hIn, preIn);
+    }
+    if (item.result) {
+      const hOut = document.createElement('div');
+      hOut.className = 'tool-box-head';
+      hOut.textContent = L.toolOutput;
+      const preOut = document.createElement('pre');
+      preOut.className = 'msg-tool-pre';
+      preOut.textContent = item.result;
+      box.append(hOut, preOut);
+    }
+    body.appendChild(box);
+    det.appendChild(body);
+  }
+
+  return det;
+}
+
+function updateStepItemEl(det: HTMLDetailsElement, item: StepItem) {
+  const L = t();
+  if (item.kind === 'thinking') {
+    det.className = `msg-thinking${item.streaming ? ' is-streaming' : ''}`;
+    const lbl = det.querySelector<HTMLElement>('summary > span:first-child');
+    if (lbl) lbl.textContent = item.streaming ? L.thinkingLive : L.thinkingLabel;
+    const body = det.querySelector<HTMLElement>('.msg-thinking-body');
+    if (body) {
+      body.className = `msg-thinking-body${item.streaming ? ' is-streaming' : ''}`;
+      if (body.textContent !== item.text) {
+        const atBottom = body.scrollHeight - body.scrollTop - body.clientHeight < 30;
+        body.textContent = item.text;
+        if (atBottom) body.scrollTop = body.scrollHeight;
+      }
+    }
+    return;
+  }
+
+  // Update tool row in place without disturbing open state
+  det.className = `msg-tool${item.isError ? ' is-error' : ''}${item.running ? ' is-running' : ''}`;
+  const target = det.querySelector<HTMLElement>('.tool-target');
+  if (target && target.textContent !== item.summary) target.textContent = item.summary;
+
+  const existingResultPre = det.querySelectorAll<HTMLElement>('.msg-tool-pre');
+  const lastPre = existingResultPre[existingResultPre.length - 1];
+  const needsRebuildBody =
+    Boolean(item.result) && (!lastPre || lastPre.textContent !== item.result);
+  if (needsRebuildBody) {
+    det.querySelector('.msg-tool-body')?.remove();
+    const fresh = buildStepItemEl(item);
+    const freshBody = fresh.querySelector('.msg-tool-body');
+    if (freshBody) det.appendChild(freshBody);
+  }
+}
+
+function createSegmentEl(seg: RenderSegment): HTMLElement {
+  const L = t();
+  if (seg.kind === 'user') {
+    const div = document.createElement('div');
+    div.className = 'msg-user';
+    div.textContent = seg.text;
+    return div;
+  }
+
+  if (seg.kind === 'error') {
+    const div = document.createElement('div');
+    div.className = 'msg-error';
+    div.textContent = seg.text;
+    return div;
+  }
+
+  if (seg.kind === 'assistant') {
+    const div = document.createElement('div');
+    div.className = `msg-assistant${seg.isStreaming ? ' is-streaming' : ''}`;
+    renderMarkdownInto(div, seg.text);
+    return div;
+  }
+
+  // Step group
+  const det = document.createElement('details');
+  det.className = 'step-group';
+  bindDetailsPref(det, seg.key, seg.isLive);
+
+  const sum = document.createElement('summary');
+  const title = document.createElement('span');
+  title.className = 'step-group-title';
+  const toolCount = seg.items.filter((i) => i.kind === 'tool').length;
+  const count = Math.max(toolCount, seg.items.length);
+  title.textContent = seg.isLive ? L.stepsLive(count) : L.stepsLabel(count);
+  const caret = document.createElement('span');
+  caret.className = 'disclosure-caret';
+  sum.append(title, caret);
+
+  const body = document.createElement('div');
+  body.className = 'step-group-body';
+  for (const item of seg.items) {
+    body.appendChild(buildStepItemEl(item));
+  }
+  det.append(sum, body);
+  return det;
+}
+
+function patchSegmentEl(el: HTMLElement, seg: RenderSegment) {
+  const L = t();
+  if (seg.kind === 'assistant') {
+    el.className = `msg-assistant${seg.isStreaming ? ' is-streaming' : ''}`;
+    renderMarkdownInto(el, seg.text);
+    return;
+  }
+  if (seg.kind === 'error') {
+    if (el.textContent !== seg.text) el.textContent = seg.text;
+    return;
+  }
+  if (seg.kind === 'steps') {
+    const det = el as HTMLDetailsElement;
+    if (!userDetailsPref.has(seg.key)) {
+      det.open = seg.isLive;
+    }
+    const title = det.querySelector<HTMLElement>('.step-group-title');
+    const toolCount = seg.items.filter((i) => i.kind === 'tool').length;
+    const count = Math.max(toolCount, seg.items.length);
+    if (title) title.textContent = seg.isLive ? L.stepsLive(count) : L.stepsLabel(count);
+
+    const body = det.querySelector<HTMLElement>('.step-group-body');
+    if (!body) return;
+
+    const existing = new Map<string, HTMLDetailsElement>();
+    body.querySelectorAll<HTMLDetailsElement>(':scope > details[data-step-key]').forEach((child) => {
+      if (child.dataset.stepKey) existing.set(child.dataset.stepKey, child);
+    });
+
+    for (const item of seg.items) {
+      const node = existing.get(item.key);
+      if (node) {
+        updateStepItemEl(node, item);
+      } else {
+        body.appendChild(buildStepItemEl(item));
+      }
+    }
+  }
+}
+
+function segmentSignature(seg: RenderSegment): string {
+  if (seg.kind === 'user' || seg.kind === 'error') return `${seg.kind}:${seg.key}:${seg.text.length}`;
+  if (seg.kind === 'assistant') return `a:${seg.key}:${seg.isStreaming ? 1 : 0}:${seg.text.length}:${seg.text.slice(-24)}`;
+  return `s:${seg.key}:${seg.isLive ? 1 : 0}:${seg.items
+    .map((it) =>
+      it.kind === 'thinking'
+        ? `t:${it.key}:${it.streaming ? 1 : 0}:${it.text.length}`
+        : `c:${it.key}:${it.running ? 1 : 0}:${it.isError ? 1 : 0}:${it.result.length}`
+    )
+    .join('|')}`;
+}
+
+function renderDetailIncremental(r: any, events: RawEvent[]) {
+  const msgBox = $('detail-messages');
+  const segments = buildDetailSegments(r, events);
+  const fullSig = `${r.id}|${r.status}|${segments.map(segmentSignature).join('||')}`;
+
+  if (lastDetailRunId === r.id && fullSig === lastDetailSig) {
+    return; // Exact match: zero DOM writes, preserves text selection & scroll
+  }
+
+  const nearBottom = msgBox.scrollHeight - msgBox.scrollTop - msgBox.clientHeight < 72;
+  const isNewRun = lastDetailRunId !== r.id;
+
+  if (isNewRun) {
+    msgBox.textContent = '';
+    segmentElMap.clear();
+    userDetailsPref.clear();
+    lastRenderedSegments = [];
+    lastDetailRunId = r.id;
+  }
+
+  const prevByKey = new Map(lastRenderedSegments.map((s) => [s.key, s]));
+  const nextKeys = new Set(segments.map((s) => s.key));
+
+  // Remove stale segments if any
+  for (const [k, node] of [...segmentElMap.entries()]) {
+    if (!nextKeys.has(k)) {
+      node.remove();
+      segmentElMap.delete(k);
+    }
+  }
+
+  for (const seg of segments) {
+    const prev = prevByKey.get(seg.key);
+    const existingEl = segmentElMap.get(seg.key);
+    if (!existingEl) {
+      const created = createSegmentEl(seg);
+      segmentElMap.set(seg.key, created);
+      msgBox.appendChild(created);
+    } else if (!prev || segmentSignature(prev) !== segmentSignature(seg)) {
+      patchSegmentEl(existingEl, seg);
+    }
+  }
+
+  lastRenderedSegments = segments;
+  lastDetailSig = fullSig;
+
+  if (isNewRun || nearBottom) {
+    msgBox.scrollTop = msgBox.scrollHeight;
+  }
+}
+
 function showListView() {
   selectedRunId = null;
   currentDetailRun = null;
+  lastDetailRunId = null;
+  lastDetailSig = '';
   $('main-topbar').hidden = false;
   $('agents-list-view').hidden = false;
   $('agent-detail-view').hidden = true;
+  scheduleNextPoll();
 }
 
 async function openDetail(runId: string) {
   selectedRunId = runId;
+  detailPollTick = 0;
   $('main-topbar').hidden = true;
   $('agents-list-view').hidden = true;
   $('agent-detail-view').hidden = false;
   await refreshDetail();
+  scheduleNextPoll();
 }
 
 async function refreshDetail() {
   if (!selectedRunId) return;
   try {
-    const detail = await callTool<{ run: any; events: any[] }>('omp_ui_run_detail', { run_id: selectedRunId });
+    const detail = await callTool<{ run: any; events: RawEvent[] }>('omp_ui_run_detail', { run_id: selectedRunId });
     if (!detail?.run) return;
     const r = detail.run;
     currentDetailRun = r;
@@ -718,7 +1308,8 @@ async function refreshDetail() {
     $('detail-meta').textContent = meta;
 
     $('detail-stop-btn').hidden = !isLive;
-    $('detail-live-indicator').hidden = !isLive;
+    $<HTMLTextAreaElement>('followup-input').placeholder = isLive ? t().followupBusy : t().followupPlaceholder;
+
     const resumeBtn = $('detail-resume-btn');
     if (r.sessionId) {
       resumeBtn.hidden = false;
@@ -731,74 +1322,7 @@ async function refreshDetail() {
       ? `${shortModel(r.model)} · ${r.permissionMode} · #${r.sessionId.slice(0, 8)}`
       : `${shortModel(r.model)} · ${r.permissionMode}`;
 
-    const events = detail.events || [];
-    const blocks: string[] = [];
-    blocks.push(`<div class="msg-user">${esc(r.task)}</div>`);
-
-    // Group thinking + tool steps cleanly (exact AGY/DSH disclosure style)
-    const stepItems: string[] = [];
-    let toolSteps = 0;
-    for (const ev of events) {
-      if (ev.kind === 'thinking' && ev.text?.trim()) {
-        stepItems.push(`
-          <details class="msg-thinking ${isLive ? 'is-streaming' : ''}">
-            <summary><span>${esc(t().thinkingLabel)}</span><span class="disclosure-caret"></span></summary>
-            <div class="msg-thinking-body ${isLive ? 'is-streaming' : ''}">${esc(ev.text)}</div>
-          </details>
-        `);
-      } else if (ev.kind === 'tool' || ev.kind === 'tool_result' || ev.kind === 'tool_error') {
-        if (ev.kind === 'tool') toolSteps += 1;
-        const isErr = ev.kind === 'tool_error';
-        stepItems.push(`
-          <details class="msg-tool ${isErr ? 'is-error' : ''}">
-            <summary>
-              <span class="tool-verb">${esc(ev.title || ev.kind)}</span>
-              <span class="tool-target">${esc((ev.text || '').split('\n')[0].slice(0, 80))}</span>
-              <span class="disclosure-caret"></span>
-            </summary>
-            ${
-              ev.text
-                ? `<div class="msg-tool-body"><div class="tool-box"><pre class="msg-tool-pre">${esc(ev.text)}</pre></div></div>`
-                : ''
-            }
-          </details>
-        `);
-      }
-    }
-
-    if (stepItems.length > 0) {
-      blocks.push(`
-        <details class="step-group" ${isLive ? 'open' : ''}>
-          <summary>
-            <span class="step-group-title">${esc(t().stepsLabel(Math.max(toolSteps, stepItems.length)))}</span>
-            <span class="disclosure-caret"></span>
-          </summary>
-          <div class="step-group-body">${stepItems.join('')}</div>
-        </details>
-      `);
-    }
-
-    if (r.error) {
-      blocks.push(`<div class="msg-error">${esc(r.error)}</div>`);
-    }
-
-    const liveText = isLive
-      ? events
-          .filter((e) => e.kind === 'text')
-          .map((e) => e.text)
-          .join('')
-      : '';
-    const answerText = r.answer || liveText;
-    if (answerText) {
-      blocks.push(`<div class="msg-assistant ${isLive ? 'is-streaming' : ''}">${renderMarkdown(answerText)}</div>`);
-    }
-
-    const msgBox = $('detail-messages');
-    const nearBottom = msgBox.scrollHeight - msgBox.scrollTop - msgBox.clientHeight < 60;
-    msgBox.innerHTML = blocks.join('');
-    if (nearBottom || isLive) {
-      msgBox.scrollTop = msgBox.scrollHeight;
-    }
+    renderDetailIncremental(r, detail.events || []);
   } catch (err: any) {
     showInlineError(err?.message || String(err));
   }
@@ -811,6 +1335,7 @@ function hydrateSettingsForm(snap: Snapshot) {
   renderModelPickerList();
   renderPermOptions();
   $<HTMLSelectElement>('default-thinking').value = snap.effective.defaultThinking || 'high';
+  $<HTMLInputElement>('allow-caller-override').checked = Boolean(snap.effective.allowCallerOverride);
   $<HTMLInputElement>('max-concurrent').value = String(snap.effective.maxConcurrent || 16);
   $<HTMLInputElement>('default-timeout').value = String(snap.effective.defaultTimeout || 900);
   $<HTMLInputElement>('idle-timeout').value = String(snap.effective.idleTimeout ?? 300);
@@ -840,29 +1365,61 @@ async function refreshAll(refreshQuota = false) {
     showInlineError(err?.message || String(err));
   } finally {
     $('loading-bar').hidden = true;
+    scheduleNextPoll();
   }
 }
 
-async function pollRuns() {
+async function pollTick(detailOnly = false) {
+  if (pollInFlight) return;
+  pollInFlight = true;
   try {
-    const data = await callTool<{ runs: any[]; pool: Snapshot['pool'] }>('omp_ui_runs_list', { limit: 40 });
-    if (!data) return;
-    if (snapshot) {
-      snapshot.runs = data.runs;
-      snapshot.pool = data.pool;
-    }
-    updatePoolAndBadge(data.runs, data.pool);
-    if (!selectedRunId) {
-      renderRunsList(data.runs);
-    } else {
-      const cur = data.runs.find((r) => r.id === selectedRunId);
-      if (cur && (cur.status === 'running' || cur.status === 'queued' || currentDetailRun?.status !== cur.status)) {
-        await refreshDetail();
+    if (!detailOnly) {
+      const data = await callTool<{ runs: any[]; pool: Snapshot['pool'] }>('omp_ui_runs_list', { limit: 40 });
+      if (data) {
+        if (snapshot) {
+          snapshot.runs = data.runs;
+          snapshot.pool = data.pool;
+        }
+        updatePoolAndBadge(data.runs, data.pool);
+        if (!selectedRunId) {
+          renderRunsList(data.runs);
+        }
       }
+    }
+    if (selectedRunId) {
+      await refreshDetail();
     }
   } catch {
     /* ignore transient poll error */
+  } finally {
+    pollInFlight = false;
+    scheduleNextPoll();
   }
+}
+
+function scheduleNextPoll() {
+  if (pollTimer !== null) {
+    clearTimeout(pollTimer);
+    pollTimer = null;
+  }
+  if (document.hidden) return;
+
+  const detailActive = Boolean(
+    selectedRunId &&
+      currentDetailRun &&
+      (currentDetailRun.status === 'running' || currentDetailRun.status === 'queued')
+  );
+  if (detailActive) {
+    pollTimer = window.setTimeout(() => {
+      detailPollTick = (detailPollTick + 1) % 6;
+      void pollTick(detailPollTick !== 0);
+    }, 350);
+    return;
+  }
+
+  const hasActive = Boolean(snapshot && (snapshot.pool.active > 0 || snapshot.pool.queued > 0));
+  const interval = hasActive ? 1500 : activeTab === 'agents' ? 5000 : 10000;
+  pollTimer = window.setTimeout(() => void pollTick(false), interval);
 }
 
 function switchTab(tab: 'agents' | 'settings') {
@@ -874,6 +1431,7 @@ function switchTab(tab: 'agents' | 'settings') {
   $('view-agents').hidden = tab !== 'agents';
   $('view-settings').hidden = tab !== 'settings';
   if (tab === 'settings') $('main-topbar').hidden = false;
+  scheduleNextPoll();
 }
 
 // ---------- Wire Events ----------
@@ -884,6 +1442,8 @@ $('tab-settings').onclick = () => switchTab('settings');
 $('lang-toggle').onclick = () => {
   lang = lang === 'zh' ? 'en' : 'zh';
   applyLabels();
+  lastDetailSig = '';
+  if (selectedRunId) void refreshDetail();
 };
 
 $('refresh-btn').onclick = () => void refreshAll(true);
@@ -915,7 +1475,7 @@ async function submitNewRun() {
     });
     ta.value = '';
     $('new-run-box').hidden = true;
-    await pollRuns();
+    await pollTick(false);
     await openDetail(res.run_id);
   } catch (err: any) {
     showInlineError(err?.message || String(err));
@@ -934,7 +1494,7 @@ $('new-run-task').addEventListener('keydown', (e: KeyboardEvent) => {
 
 $('clear-runs-btn').onclick = async () => {
   await callTool('omp_ui_runs_clear');
-  await pollRuns();
+  await pollTick(false);
 };
 
 $('detail-back-btn').onclick = () => {
@@ -948,7 +1508,7 @@ $('detail-stop-btn').onclick = async () => {
   if (!selectedRunId) return;
   await callTool('omp_ui_run_stop', { run_id: selectedRunId });
   await refreshDetail();
-  await pollRuns();
+  await pollTick(false);
 };
 
 $('detail-resume-btn').onclick = async () => {
@@ -980,7 +1540,7 @@ async function submitFollowup() {
       session_id: currentDetailRun.sessionId || undefined,
     });
     input.value = '';
-    await pollRuns();
+    await pollTick(false);
     await openDetail(res.run_id);
   } catch (err: any) {
     showInlineError(err?.message || String(err));
@@ -1021,6 +1581,7 @@ $('settings-form').addEventListener('submit', async (e) => {
         defaultModel: selectedModelValue,
         defaultThinking: $<HTMLSelectElement>('default-thinking').value,
         defaultPermissionMode: selectedPermValue,
+        allowCallerOverride: $<HTMLInputElement>('allow-caller-override').checked,
         maxConcurrent: Number($<HTMLInputElement>('max-concurrent').value),
         defaultTimeout: Number($<HTMLInputElement>('default-timeout').value),
         idleTimeout: Number($<HTMLInputElement>('idle-timeout').value),
@@ -1048,6 +1609,14 @@ $('reset-btn').onclick = async () => {
   }
 };
 
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) void pollTick(false);
+  else if (pollTimer !== null) {
+    clearTimeout(pollTimer);
+    pollTimer = null;
+  }
+});
+
 // Host theme sync
 app.onhostcontextchanged = (ctx) => {
   if (ctx.theme) applyDocumentTheme(ctx.theme);
@@ -1066,13 +1635,10 @@ async function boot() {
   if (ctx?.theme) applyDocumentTheme(ctx.theme);
   if (ctx?.styles?.variables) applyHostStyleVariables(ctx.styles.variables);
   await refreshAll(false);
-  pollTimer = window.setInterval(() => {
-    if (document.visibilityState === 'visible') void pollRuns();
-  }, 2500);
 }
 
 window.addEventListener('beforeunload', () => {
-  if (pollTimer !== null) clearInterval(pollTimer);
+  if (pollTimer !== null) clearTimeout(pollTimer);
 });
 
 void boot();
