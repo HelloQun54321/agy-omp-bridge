@@ -21,20 +21,29 @@
   --border-color: var(--color-border-primary, light-dark(rgba(20, 26, 38, 0.12), rgba(235, 240, 248, 0.13)));
   --border-subtle: var(--color-border-secondary, light-dark(rgba(20, 26, 38, 0.07), rgba(235, 240, 248, 0.075)));
 
-  /* Surfaces derived from the host background so they always blend. */
-  --bg-raised: light-dark(
-    color-mix(in srgb, var(--bg-primary) 42%, #ffffff),
-    color-mix(in srgb, var(--bg-primary) 93%, #ffffff)
+  /* Surfaces derived strictly from host theme tokens so warm & cool themes blend seamlessly. */
+  --bg-raised: var(
+    --color-background-secondary,
+    color-mix(in srgb, var(--bg-primary) 94%, var(--fg-primary))
   );
-  --bg-elevated: light-dark(#ffffff, color-mix(in srgb, var(--bg-primary) 86%, #ffffff));
-  --bg-subtle: light-dark(rgba(20, 26, 38, 0.045), rgba(235, 240, 248, 0.055));
-  --bg-hover: light-dark(rgba(20, 26, 38, 0.06), rgba(235, 240, 248, 0.075));
-  --bg-active: light-dark(rgba(20, 26, 38, 0.085), rgba(235, 240, 248, 0.1));
+  --bg-elevated: var(
+    --color-background-tertiary,
+    color-mix(in srgb, var(--bg-primary) 88%, var(--fg-primary))
+  );
+  --bg-subtle: color-mix(in srgb, var(--fg-primary) 5%, transparent);
+  --bg-hover: color-mix(in srgb, var(--fg-primary) 8%, transparent);
+  --bg-active: color-mix(in srgb, var(--fg-primary) 11%, transparent);
+  --bg-active-hover: color-mix(in srgb, var(--fg-primary) 15%, transparent);
 
-  --accent: light-dark(#3a8ee6, #5aa7f0);
-  --accent-hover: light-dark(#2f80d6, #6cb2f3);
-  --accent-fg: #ffffff;
-  --ring: var(--color-ring-primary, var(--accent));
+  /* Follow host primary accent (e.g. Nixie orange #FF8C2B in Divergence Nixie),
+     normalizing alpha to 1 in case host ring token is translucent. */
+  --accent-raw: var(--color-ring-primary, light-dark(#3a8ee6, #ff8c2b));
+  --accent: var(--accent-raw);
+  --accent-hover: color-mix(in srgb, var(--accent) 88%, var(--fg-primary));
+  --accent-fg: var(--color-text-inverse, light-dark(#ffffff, #120b06));
+  --accent-soft: color-mix(in srgb, var(--accent) 16%, transparent);
+  --accent-border: color-mix(in srgb, var(--accent) 34%, transparent);
+  --ring: var(--accent);
 
   --ok: var(--color-text-success, light-dark(#1f8a4c, #4ccf86));
   --warn: var(--color-text-warning, light-dark(#b25e09, #f0b545));
@@ -57,6 +66,12 @@
 :root[data-theme="dark"] { color-scheme: dark; }
 :root[data-theme="light"] { color-scheme: light; }
 
+@supports (color: rgb(from white r g b / 1)) {
+  :root {
+    --accent: rgb(from var(--accent-raw) r g b / 1);
+  }
+}
+
 [hidden] { display: none !important; }
 
 .sr-only {
@@ -77,7 +92,13 @@ html, body {
   height: 100%;
   margin: 0;
   padding: 0;
-  background: var(--bg-primary);
+  background-color: var(--bg-primary);
+  background-image: radial-gradient(
+    ellipse 82% 40% at 50% -14%,
+    color-mix(in srgb, var(--accent) 7%, transparent),
+    transparent 74%
+  );
+  background-repeat: no-repeat;
   color: var(--fg-primary);
   font-family: var(--font-body);
   font-size: 13px;
@@ -85,10 +106,10 @@ html, body {
   -webkit-font-smoothing: antialiased;
 }
 
-/* Thin AGY-like scrollbars */
+/* Thin AGY-like scrollbars (tinted by host foreground, never cool blue-gray) */
 * {
   scrollbar-width: thin;
-  scrollbar-color: light-dark(rgba(20, 26, 38, 0.18), rgba(235, 240, 248, 0.18)) transparent;
+  scrollbar-color: color-mix(in srgb, var(--fg-primary) 18%, transparent) transparent;
 }
 ::-webkit-scrollbar { width: 10px; height: 10px; }
 ::-webkit-scrollbar-track { background: transparent; }
@@ -96,9 +117,9 @@ html, body {
   border: 3px solid transparent;
   border-radius: 999px;
   background-clip: padding-box;
-  background-color: light-dark(rgba(20, 26, 38, 0.16), rgba(235, 240, 248, 0.16));
+  background-color: color-mix(in srgb, var(--fg-primary) 16%, transparent);
 }
-::-webkit-scrollbar-thumb:hover { background-color: light-dark(rgba(20, 26, 38, 0.28), rgba(235, 240, 248, 0.28)); }
+::-webkit-scrollbar-thumb:hover { background-color: color-mix(in srgb, var(--fg-primary) 28%, transparent); }
 
 .app-shell {
   display: flex;
@@ -127,7 +148,7 @@ html, body {
   gap: 8px;
   height: 46px;
   padding: 0 var(--gutter);
-  background: var(--bg-primary);
+  background: transparent;
 }
 
 .nav-tabs {
@@ -136,7 +157,8 @@ html, body {
   gap: 2px;
   padding: 3px;
   border-radius: 999px;
-  background: var(--bg-active);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-subtle);
 }
 
 .nav-tab {
@@ -160,9 +182,9 @@ html, body {
 .nav-tab:hover { color: var(--fg-primary); }
 
 .nav-tab.is-active {
-  background: var(--bg-elevated);
+  background: color-mix(in srgb, var(--accent) 16%, var(--bg-raised));
   color: var(--fg-primary);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.1);
+  box-shadow: inset 0 0 0 1px var(--accent-border), 0 1px 2px rgba(0, 0, 0, 0.16);
 }
 
 .nav-badge {
@@ -175,8 +197,8 @@ html, body {
   border-radius: 999px;
   font-size: 11px;
   font-weight: 600;
-  background: var(--bg-ok);
-  color: var(--ok);
+  background: var(--accent-soft);
+  color: var(--accent);
   font-variant-numeric: tabular-nums;
 }
 
@@ -246,18 +268,21 @@ html, body {
   gap: 5px;
   height: 28px;
   padding: 0 12px 0 10px;
-  border: 0;
+  border: 1px solid var(--border-subtle);
   border-radius: var(--radius);
-  background: var(--bg-active);
+  background: var(--bg-subtle);
   color: var(--fg-primary);
   font: inherit;
   font-size: 13px;
   cursor: pointer;
   white-space: nowrap;
-  transition: background-color var(--ease);
+  transition: background-color var(--ease), border-color var(--ease);
 }
 
-.btn-subtle-accent:hover { background: light-dark(rgba(20, 26, 38, 0.12), rgba(235, 240, 248, 0.14)); }
+.btn-subtle-accent:hover {
+  background: color-mix(in srgb, var(--accent) 14%, var(--bg-raised));
+  border-color: var(--accent-border);
+}
 
 .btn-danger-pill {
   height: 24px;
@@ -393,6 +418,7 @@ html, body {
   height: 22px;
   padding: 0 8px;
   border-radius: 999px;
+  border: 1px solid var(--border-subtle);
   background: var(--bg-subtle);
   font-size: 11.5px;
   color: var(--fg-tertiary);
@@ -403,8 +429,9 @@ html, body {
 .slots-indicator:empty { display: none; }
 
 .slots-indicator.has-active {
-  background: var(--bg-ok);
-  color: var(--ok);
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent);
   font-weight: 600;
 }
 
@@ -448,14 +475,21 @@ html, body {
   flex-direction: column;
   gap: 3px;
   margin: 0 -10px;
-  padding: 9px 10px 10px;
+  padding: 10px 11px 11px;
   border-radius: 10px;
+  border: 1px solid transparent;
+  border-bottom-color: var(--border-subtle);
   background: transparent;
   cursor: pointer;
-  transition: background-color 0.12s ease;
+  transition: background-color 0.12s ease, border-color 0.12s ease;
 }
 
-.agent-row:hover { background: var(--bg-hover); }
+.agent-row:last-child { border-bottom-color: transparent; }
+
+.agent-row:hover {
+  background: var(--bg-hover);
+  border-color: var(--border-subtle);
+}
 .agent-row:active { background: var(--bg-active); }
 
 .agent-row-top {
@@ -542,9 +576,9 @@ html, body {
 }
 
 .status-dot.is-running {
-  background: var(--ok);
+  background: var(--accent);
   opacity: 1;
-  box-shadow: 0 0 0 3px var(--bg-ok);
+  box-shadow: 0 0 0 3px var(--accent-soft);
   animation: dsh-pulse 1.6s ease-in-out infinite;
 }
 
@@ -1160,6 +1194,7 @@ details[open] > summary > .disclosure-caret { transform: rotate(90deg); }
 .group-box {
   border: 1px solid var(--border-color);
   border-radius: var(--radius-lg);
+  background: color-mix(in srgb, var(--bg-raised) 50%, transparent);
   overflow: hidden;
 }
 
@@ -1295,7 +1330,7 @@ details[open] > summary > .disclosure-caret { transform: rotate(90deg); }
 
 .perm-desc { text-align: start; }
 
-/* Gray pill controls (AGY select / input look) */
+/* Host-tinted pill controls (AGY select / input look) */
 .setting-select,
 .setting-input-sm,
 .setting-num,
@@ -1303,27 +1338,29 @@ details[open] > summary > .disclosure-caret { transform: rotate(90deg); }
   font: inherit;
   font-size: 13px;
   color: var(--fg-primary);
-  background-color: var(--bg-active);
-  border: 0;
+  background-color: var(--bg-subtle);
+  border: 1px solid var(--border-subtle);
   border-radius: 999px;
   height: 30px;
   padding: 0 12px;
   flex-shrink: 0;
-  transition: background-color var(--ease), box-shadow var(--ease);
+  transition: background-color var(--ease), border-color var(--ease), box-shadow var(--ease);
 }
 
 .setting-select:hover,
 .setting-input-sm:hover,
 .setting-num:hover,
 .picker-trigger:hover {
-  background-color: light-dark(rgba(20, 26, 38, 0.12), rgba(235, 240, 248, 0.14));
+  background-color: var(--bg-active);
+  border-color: var(--border-color);
 }
 
 .setting-select:focus,
 .setting-input-sm:focus,
 .setting-num:focus {
   outline: none;
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 45%, transparent);
+  border-color: var(--accent-border);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 32%, transparent);
 }
 
 .setting-select {
@@ -1332,7 +1369,7 @@ details[open] > summary > .disclosure-caret { transform: rotate(90deg); }
   min-width: 150px;
   max-width: 240px;
   padding-right: 30px;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10' viewBox='0 0 10 10'%3E%3Cpath d='M2.5 3.75L5 6.25l2.5-2.5' fill='none' stroke='%238a919d' stroke-width='1.3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10' viewBox='0 0 10 10'%3E%3Cpath d='M2.5 3.75L5 6.25l2.5-2.5' fill='none' stroke='%23a8a198' stroke-width='1.3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
   background-repeat: no-repeat;
   background-position: right 12px center;
   cursor: pointer;
@@ -1391,7 +1428,7 @@ details[open] > summary > .disclosure-caret { transform: rotate(90deg); }
   width: 10px;
   height: 10px;
   flex-shrink: 0;
-  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10' viewBox='0 0 10 10'%3E%3Cpath d='M2.5 3.75L5 6.25l2.5-2.5' fill='none' stroke='%238a919d' stroke-width='1.3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / 10px no-repeat;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10' viewBox='0 0 10 10'%3E%3Cpath d='M2.5 3.75L5 6.25l2.5-2.5' fill='none' stroke='%23a8a198' stroke-width='1.3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / 10px no-repeat;
   transition: transform var(--ease);
 }
 
@@ -1466,14 +1503,15 @@ details[open] > summary > .disclosure-caret { transform: rotate(90deg); }
 .picker-opt-id { font-family: var(--font-mono); font-size: 11px; color: var(--fg-tertiary); }
 .picker-opt-mark { color: var(--accent); font-weight: 700; flex-shrink: 0; }
 
-/* Pill segmented control (AGY "排队等待 | 立即发送") */
+/* Pill segmented control */
 .seg-control {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   padding: 3px;
   gap: 2px;
   border-radius: 999px;
-  background: var(--bg-active);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-subtle);
 }
 
 .seg-btn {
@@ -1498,9 +1536,9 @@ details[open] > summary > .disclosure-caret { transform: rotate(90deg); }
 .seg-btn:hover { color: var(--fg-primary); }
 
 .seg-btn[aria-checked="true"] {
-  background: light-dark(#ffffff, rgba(235, 240, 248, 0.2));
+  background: color-mix(in srgb, var(--accent) 18%, var(--bg-raised));
   color: var(--fg-primary);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.1);
+  box-shadow: inset 0 0 0 1px var(--accent-border), 0 1px 2px rgba(0, 0, 0, 0.16);
 }
 
 /* Toggle switch (replaces the native checkbox square) */
@@ -1513,26 +1551,33 @@ input[type="checkbox"][switch] {
   margin: 0;
   flex-shrink: 0;
   border-radius: 999px;
-  background: light-dark(rgba(20, 26, 38, 0.18), rgba(235, 240, 248, 0.22));
+  border: 1px solid var(--border-subtle);
+  background: color-mix(in srgb, var(--fg-primary) 16%, transparent);
   cursor: pointer;
-  transition: background-color 0.18s ease;
+  transition: background-color 0.18s ease, border-color 0.18s ease;
 }
 
 input[type="checkbox"][switch]::before {
   content: "";
   position: absolute;
-  top: 2px;
-  left: 2px;
+  top: 1px;
+  left: 1px;
   width: 16px;
   height: 16px;
   border-radius: 999px;
-  background: #ffffff;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.22);
-  transition: transform 0.18s ease;
+  background: var(--fg-primary);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.28);
+  transition: transform 0.18s ease, background-color 0.18s ease;
 }
 
-input[type="checkbox"][switch]:checked { background: var(--accent); }
-input[type="checkbox"][switch]:checked::before { transform: translateX(14px); }
+input[type="checkbox"][switch]:checked {
+  background: var(--accent);
+  border-color: transparent;
+}
+input[type="checkbox"][switch]:checked::before {
+  transform: translateX(14px);
+  background: var(--accent-fg);
+}
 input[type="checkbox"][switch]:disabled { opacity: 0.45; cursor: not-allowed; }
 
 /* MCP checklist */
