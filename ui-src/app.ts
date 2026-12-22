@@ -189,6 +189,13 @@ const I18N = {
     quotaNoWindows: '暂无用量窗口',
     copyTern: 'Tern 接管',
     copied: '已复制',
+    openingTern: '打开中…',
+    openedInTern: '已在 Tern 打开',
+    ternTitle: '在 Tern 中打开当前会话（未安装时自动复制 omp --resume 命令）',
+    ternCopiedTitle: '未检测到 Tern，已复制命令',
+    ternFailedManualCopy: '无法打开 Tern 且自动复制失败，请手动复制：',
+    ternOpenFailed: '无法在 Tern 中打开会话',
+    copyFailed: '复制失败',
     thinkingLabel: '思考',
     toolInput: '输入',
     toolOutput: '输出',
@@ -264,6 +271,13 @@ const I18N = {
     quotaNoWindows: 'No quota windows',
     copyTern: 'Tern',
     copied: 'Copied',
+    openingTern: 'Opening…',
+    openedInTern: 'Opened in Tern',
+    ternTitle: 'Open current session in Tern (auto-copies omp --resume if Tern is not installed)',
+    ternCopiedTitle: 'Tern not detected — command copied',
+    ternFailedManualCopy: 'Could not open Tern or copy automatically — copy manually:',
+    ternOpenFailed: 'Could not open session in Tern',
+    copyFailed: 'Copy failed',
     thinkingLabel: 'Thought',
     toolInput: 'Input',
     toolOutput: 'Output',
@@ -344,6 +358,7 @@ let followupSubmitting = false;
 let inlineStatusTimer: number | null = null;
 let saveBtnTimer: number | null = null;
 let resetBtnTimer: number | null = null;
+let resumeBtnTimer: number | null = null;
 let liveTimer: number | null = null;
 let themeFetchSeq = 0;
 
@@ -985,7 +1000,13 @@ function applyLabels() {
   const stopBtn = $('detail-stop-btn');
   stopBtn.title = L.stop;
   stopBtn.setAttribute('aria-label', L.stop);
-  $('detail-resume-btn').textContent = L.copyTern;
+  const resumeBtn = $<HTMLButtonElement>('detail-resume-btn');
+  if (resumeBtnTimer !== null) {
+    clearTimeout(resumeBtnTimer);
+    resumeBtnTimer = null;
+  }
+  resumeBtn.textContent = L.copyTern;
+  resumeBtn.title = L.ternTitle;
   const quotaSummary = $('quota-summary');
   quotaSummary.setAttribute('aria-label', L.refreshQuota);
   const quotaRefreshBtn = $('quota-refresh-btn');
@@ -2148,19 +2169,61 @@ function bindDetailsPref(det: HTMLDetailsElement, key: string, defaultOpen: bool
   });
 }
 
-async function copyText(text: string, btn: HTMLElement) {
+async function copyToClipboard(text: string): Promise<boolean> {
   try {
-    await navigator.clipboard.writeText(text);
-    const prevTitle = btn.title;
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    /* fall through to execCommand */
+  }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.setAttribute('aria-hidden', 'true');
+    ta.style.position = 'fixed';
+    ta.style.top = '0';
+    ta.style.left = '-9999px';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    try {
+      ta.select();
+      ta.setSelectionRange(0, text.length);
+      if (document.execCommand('copy')) return true;
+    } finally {
+      ta.remove();
+    }
+  } catch {
+    /* fall through to backend clipboard */
+  }
+  try {
+    const res = await callTool<{ ok?: boolean }>('omp_ui_clipboard_write', { text });
+    return Boolean(res?.ok);
+  } catch {
+    return false;
+  }
+}
+
+async function copyText(text: string, btn: HTMLElement) {
+  const ok = await copyToClipboard(text);
+  const prevTitle = btn.title;
+  if (ok) {
     btn.title = t().copiedShort;
     btn.classList.add('is-copied');
     window.setTimeout(() => {
       btn.title = prevTitle || t().copy;
       btn.classList.remove('is-copied');
     }, 1400);
-  } catch {
-    /* clipboard unavailable */
+    return;
   }
+  btn.title = t().copyFailed;
+  showInlineError(t().copyFailed);
+  window.setTimeout(() => {
+    btn.title = prevTitle || t().copy;
+    btn.classList.remove('is-copied');
+  }, 1400);
 }
 
 function updateUserToggle(wrap: HTMLElement) {
@@ -2903,6 +2966,19 @@ async function openDetail(runId: string) {
   lastRenderedSegments = [];
   lastDetailRunId = null;
   lastDetailSig = '';
+  const resumeBtn = $<HTMLButtonElement>('detail-resume-btn');
+  if (resumeBtnTimer !== null) {
+    clearTimeout(resumeBtnTimer);
+    resumeBtnTimer = null;
+  }
+  resumeBtn.hidden = true;
+  resumeBtn.disabled = false;
+  resumeBtn.textContent = t().copyTern;
+  resumeBtn.title = t().ternTitle;
+  delete resumeBtn.dataset.cmd;
+  delete resumeBtn.dataset.runId;
+  delete resumeBtn.dataset.sessionId;
+  delete resumeBtn.dataset.cwd;
   const hint = document.getElementById('detail-composer-hint');
   if (hint) {
     hint.classList.remove('is-err');
@@ -2996,13 +3072,19 @@ async function refreshDetail(forceFull = false) {
     $<HTMLButtonElement>('followup-send-btn').hidden = isLive;
     $<HTMLTextAreaElement>('followup-input').placeholder = t().followupPlaceholder;
 
-    const resumeBtn = $('detail-resume-btn');
+    const resumeBtn = $<HTMLButtonElement>('detail-resume-btn');
     if (r.sessionId) {
       resumeBtn.hidden = false;
+      resumeBtn.dataset.runId = String(r.id);
+      resumeBtn.dataset.sessionId = String(r.sessionId);
+      resumeBtn.dataset.cwd = r.cwd || '';
       resumeBtn.dataset.cmd = `omp --resume ${r.sessionId}`;
     } else {
       resumeBtn.hidden = true;
       delete resumeBtn.dataset.cmd;
+      delete resumeBtn.dataset.runId;
+      delete resumeBtn.dataset.sessionId;
+      delete resumeBtn.dataset.cwd;
     }
 
     renderDetailMetaLine(r);
@@ -3211,15 +3293,76 @@ $('detail-stop-btn').onclick = async () => {
 };
 
 $('detail-resume-btn').onclick = async () => {
-  const btn = $('detail-resume-btn');
-  const cmd = btn.dataset.cmd || '';
-  if (!cmd) return;
+  const btn = $<HTMLButtonElement>('detail-resume-btn');
+  if (btn.disabled) return;
+  const L = t();
+  if (resumeBtnTimer !== null) {
+    clearTimeout(resumeBtnTimer);
+    resumeBtnTimer = null;
+  }
+  const flashResumeBtn = (label: string, title: string, ms = 2000) => {
+    clearTimeout(resumeBtnTimer);
+    btn.textContent = label;
+    btn.title = title;
+    resumeBtnTimer = window.setTimeout(() => {
+      resumeBtnTimer = null;
+      btn.textContent = t().copyTern;
+      btn.title = t().ternTitle;
+    }, ms);
+  };
+  const runId = btn.dataset.runId || selectedRunId || '';
+  const sessionId = btn.dataset.sessionId || '';
+  const cwd = btn.dataset.cwd || '';
+  btn.disabled = true;
+  btn.textContent = L.openingTern;
+  btn.title = L.ternTitle;
   try {
-    await navigator.clipboard.writeText(cmd);
-    btn.textContent = t().copied;
-    setTimeout(() => (btn.textContent = t().copyTern), 1500);
-  } catch {
-    btn.title = cmd;
+    const res = await callTool<{
+      opened?: boolean;
+      mode?: 'tab' | 'window';
+      copied?: boolean;
+      reason?: string;
+      error?: string;
+      command?: string;
+      session_id?: string;
+      cwd?: string;
+    }>('omp_ui_tern_resume', {
+      ...(runId ? { run_id: runId } : {}),
+      ...(sessionId ? { session_id: sessionId } : {}),
+      ...(cwd ? { cwd } : {}),
+    });
+    if (res?.opened) {
+      flashResumeBtn(L.openedInTern, L.ternTitle, 2000);
+      return;
+    }
+    const cmd = res?.command || btn.dataset.cmd || '';
+    let copied = Boolean(res?.copied);
+    if (!copied && cmd) copied = await copyToClipboard(cmd);
+    if (copied) {
+      flashResumeBtn(L.copied, L.ternCopiedTitle, 2000);
+      return;
+    }
+    btn.textContent = L.copyTern;
+    btn.title = L.ternTitle;
+    if (cmd) {
+      showInlineError(`${L.ternFailedManualCopy} ${cmd}`);
+    } else {
+      showInlineError(res?.error || L.ternOpenFailed);
+    }
+  } catch (err: unknown) {
+    const cmd = btn.dataset.cmd || '';
+    let copied = false;
+    if (cmd) copied = await copyToClipboard(cmd);
+    if (copied) {
+      flashResumeBtn(L.copied, L.ternCopiedTitle, 2000);
+    } else {
+      btn.textContent = L.copyTern;
+      btn.title = L.ternTitle;
+      if (cmd) showInlineError(`${L.ternFailedManualCopy} ${cmd}`);
+      else showInlineError((err instanceof Error ? err.message : String(err)) || L.ternOpenFailed);
+    }
+  } finally {
+    btn.disabled = false;
   }
 };
 

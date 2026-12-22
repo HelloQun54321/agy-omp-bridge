@@ -91,7 +91,7 @@ omp login          # 登录订阅/OAuth 账号（Claude、Codex、Copilot、Open
 ### 3. 在对话中委派，或在侧边栏 0-Token 直发
 
 - **在 Antigravity 对话中委派**：直接让主模型把代码检索、多文件改动或独立 Review 交给 `omp`（支持单次同步、多路并行与后台异步）。
-- **在侧边栏直接发起**：点 **+ 新建** 可绕过 Antigravity 主模型直接驱动 `omp`（不消耗 AGY 额度）；列表顶栏自动跟随默认模型展示对应套餐额度，详情页可实时看思考与红绿 Diff、原地追问、随时停止，或一键复制 `omp --resume <session_id>` 交接给外部终端 / Tern。
+- **在侧边栏直接发起**：点 **+ 新建** 可绕过 Antigravity 主模型直接驱动 `omp`（不消耗 AGY 额度）；列表顶栏自动跟随默认模型展示对应套餐额度，详情页可实时看思考与红绿 Diff、原地追问、随时停止，或一键在 Tern 中接管当前会话（未检测到 Tern 时自动复制 `omp --resume <session_id>` 命令，支持 `TERN_BIN` 自定义路径）。
 
 <details>
 <summary><strong>可选：让 Antigravity 主动委派的全局规则模板（<code>~/.gemini/config/AGENTS.md</code>）</strong></summary>

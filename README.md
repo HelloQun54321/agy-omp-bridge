@@ -91,7 +91,7 @@ Open **OMP Bridge → Settings** to control:
 ### 3. Delegate from Chat — or launch with 0 AGY tokens
 
 - **From Antigravity chat:** Ask Antigravity to offload research, coding, or review tasks to `omp` (single, parallel, or background).
-- **From the OMP Bridge sidebar:** Click **+ New** to send prompts straight to `omp` without spending any Antigravity tokens. Watch live progress, inspect inline red/green diffs, send follow-ups in the same session, stop runaway jobs, or copy `omp --resume <session_id>` with one click to continue in an external terminal or Tern.
+- **From the OMP Bridge sidebar:** Click **+ New** to send prompts straight to `omp` without spending any Antigravity tokens. Watch live progress, inspect inline red/green diffs, send follow-ups in the same session, stop runaway jobs, or take over the current session in Tern with one click (auto-copies `omp --resume <session_id>` when Tern isn't detected; `TERN_BIN` overrides the path).
 
 <details>
 <summary><strong>Optional: Auto-delegation snippet for Antigravity global rules (<code>~/.gemini/config/AGENTS.md</code>)</strong></summary>

@@ -371,7 +371,7 @@ html, body {
 }
 
 #reset-btn { width: 72px; padding: 0; }
-#detail-resume-btn { width: 72px; padding: 0; }
+#detail-resume-btn { min-width: 72px; width: auto; padding: 0 9px; white-space: nowrap; }
 #lang-toggle { width: 32px; padding: 0; }
 
 .btn-save:hover:not([disabled]) { background: var(--accent-hover); }

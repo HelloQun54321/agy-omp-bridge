@@ -25,6 +25,7 @@ import { getOmpBinInfo } from './lib/omp-bin.mjs';
 import { spawnOmpRun } from './lib/omp-runner.mjs';
 import { RunStore } from './lib/run-store.mjs';
 import { clampInt, resetUserSettings, resolveEffectiveSettings, writeUserSettings } from './lib/settings.mjs';
+import { launchTernResume, writeSystemClipboard } from './lib/tern-bin.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const UI_HTML_PATH = path.join(HERE, 'ui', 'panel.html');
@@ -38,7 +39,7 @@ const SERVER_INSTRUCTIONS = [
   'Use omp_run for a single synchronous task; use omp_run_parallel to run 2+ independent tasks truly in parallel within one MCP call (you can mix any authenticated omp models, e.g. "provider/model-id"); or use omp_start + omp_wait / omp_cancel for asynchronous background jobs.',
   'All workers share a single global concurrency pool (default 16, user-configurable with no hard upper cap; excess tasks queue automatically).',
   'By default, OMP Bridge strictly enforces the user settings (model, thinking, permission_mode) and ignores caller overrides unless the user enables "Caller overrides" in Settings; omit model/thinking/permission_mode unless explicitly requested.',
-  'Always pass cwd=<active workspace path> when working in a project. Pass session_id (from an earlier omp_run) with the same cwd to continue a session; returned session_id values can also be resumed interactively in Tern via `omp --resume <session_id>`.',
+  'Always pass cwd=<active workspace path> when working in a project. Pass session_id (from an earlier omp_run) with the same cwd to continue a session; returned session_id values can also be taken over in Tern from the sidebar (opens a tab or window, or copies `omp --resume <session_id>` to the clipboard as a fallback).',
   'Avoid parallel writes to the same files: use permission_mode="read-only" for audits/research or isolate parallel writers by disjoint folders or git worktrees.',
 ].join(' ');
 
@@ -416,6 +417,32 @@ function buildToolsList() {
       name: 'omp_ui_runs_clear',
       description: 'Clear completed/failed runs from history.',
       inputSchema: { type: 'object', properties: {} },
+      _meta: { ui: { visibility: ['app'] } },
+    },
+    {
+      name: 'omp_ui_tern_resume',
+      description:
+        'Take over an omp session in Tern (new tab, then window), falling back to copying the resume command to the system clipboard.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          run_id: { type: 'string', description: 'Optional run_id to look up sessionId and cwd from.' },
+          session_id: { type: 'string', description: 'Optional omp session_id override.' },
+          cwd: { type: 'string', description: 'Optional workspace directory override.' },
+        },
+      },
+      _meta: { ui: { visibility: ['app'] } },
+    },
+    {
+      name: 'omp_ui_clipboard_write',
+      description: 'Write text to the system clipboard (max 1 MiB UTF-8).',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          text: { type: 'string' },
+        },
+        required: ['text'],
+      },
       _meta: { ui: { visibility: ['app'] } },
     },
   ];
@@ -992,6 +1019,44 @@ async function handleUiRunSend(args) {
   };
 }
 
+async function handleUiTernResume(args) {
+  const runId = typeof args?.run_id === 'string' && args.run_id.trim() ? args.run_id.trim() : null;
+  const detail = runId ? runStore.getDetail(runId) : null;
+  const run = detail?.run || null;
+
+  const sessionId =
+    (typeof args?.session_id === 'string' && args.session_id.length > 0 ? args.session_id : null) ??
+    (typeof run?.sessionId === 'string' && run.sessionId.length > 0 ? run.sessionId : null);
+
+  if (!sessionId) {
+    return {
+      content: [{ type: 'text', text: 'missing_session_id' }],
+      structuredContent: { opened: false, copied: false, reason: 'missing_session_id', command: '' },
+    };
+  }
+
+  const cwd =
+    (typeof args?.cwd === 'string' && args.cwd.trim().length > 0 ? args.cwd : null) ??
+    (typeof run?.cwd === 'string' && run.cwd.trim().length > 0 ? run.cwd : undefined);
+
+  const result = await launchTernResume({ cwd, sessionId });
+  const summary = result.opened
+    ? `opened Tern (${result.mode})`
+    : `not opened: ${result.reason}${result.copied ? ' (command copied to clipboard)' : ''}`;
+  return {
+    content: [{ type: 'text', text: summary }],
+    structuredContent: result,
+  };
+}
+
+async function handleUiClipboardWrite(args) {
+  const res = await writeSystemClipboard(args?.text);
+  return {
+    content: [{ type: 'text', text: res.ok ? 'copied' : res.error || 'clipboard write failed' }],
+    structuredContent: res,
+  };
+}
+
 // ---------- Dispatcher ----------
 
 async function handleCall(params, requestId) {
@@ -1074,6 +1139,10 @@ async function handleCall(params, requestId) {
         runStore.clearFinished();
         return { content: [{ type: 'text', text: 'cleared' }], structuredContent: { runs: runStore.list(40) } };
       }
+      case 'omp_ui_tern_resume':
+        return await handleUiTernResume(args);
+      case 'omp_ui_clipboard_write':
+        return await handleUiClipboardWrite(args);
       default:
         throw new Error(`Unknown tool: ${name}`);
     }
