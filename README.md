@@ -1,210 +1,220 @@
 <p align="center">
-  <strong>English</strong> | <a href="./README.zh-CN.md">简体中文</a>
+  <strong>English</strong> &nbsp;·&nbsp; <a href="./README.zh-CN.md">简体中文</a>
 </p>
 
 <p align="center">
-  <img src="./assets/logo.svg" width="72" alt="agy-omp-bridge logo" />
+  <img src="./assets/logo.svg" width="76" alt="agy-omp-bridge logo" />
 </p>
 
 <h1 align="center">agy-omp-bridge</h1>
 
 <p align="center">
-  <strong>Zero-runtime-dependency MCP bridge &amp; Antigravity sidebar plugin (MCP App)</strong><br />
-  Delegate coding and reasoning subtasks from Google Antigravity (<code>agy</code>) to local <code>oh-my-pi</code> (<code>omp</code>) headless workers.<br />
-  Works with every <code>omp</code> provider — Anthropic Claude, OpenAI Codex, GitHub Copilot, OpenCode Go, DeepSeek, Gemini, OpenRouter, local Ollama, and custom <code>models.yml</code>.
+  <strong>Zero-runtime-dependency MCP bridge &amp; sidebar plugin connecting Google Antigravity to local <code>oh-my-pi</code> (<code>omp</code>) workers.</strong><br />
+  Keep planning, review, and high-level judgment in Antigravity — offload heavy codebase exploration, routine coding, and parallel reviews to any model authenticated in <code>omp</code>.
 </p>
 
 <p align="center">
-  <a href="./LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/License-MIT-yellow.svg" /></a>
-  <img alt="Node.js 22.5+" src="https://img.shields.io/badge/Node.js-%E2%89%A5%2022.5-3C873A?logo=node.js&amp;logoColor=white" />
-  <img alt="Zero runtime dependencies" src="https://img.shields.io/badge/Zero%20Runtime%20Deps-0-brightgreen" />
-  <img alt="MCP App" src="https://img.shields.io/badge/MCP-App-6E56CF" />
-  <img alt="oh-my-pi worker" src="https://img.shields.io/badge/worker-oh--my--pi-FF9E44" />
+  <a href="./LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/License-MIT-F59E0B?style=flat-square" /></a>
+  <img alt="Node.js 22.5+" src="https://img.shields.io/badge/Node.js-22.5%2B-3C873A?style=flat-square&amp;logo=node.js&amp;logoColor=white" />
+  <img alt="Zero Runtime Deps" src="https://img.shields.io/badge/Runtime%20Deps-0-10B981?style=flat-square" />
+  <img alt="MCP App" src="https://img.shields.io/badge/MCP-App-6366F1?style=flat-square" />
+  <img alt="oh-my-pi" src="https://img.shields.io/badge/Worker-oh--my--pi-FF8C2B?style=flat-square" />
 </p>
 
 ---
 
-## Highlights
+## Why `agy-omp-bridge`?
 
-| Capability | What you get |
-| --- | --- |
-| **Zero runtime dependencies** | `omp-mcp.mjs` and `lib/*.mjs` use only Node.js ≥ 22.5 built-in modules, including `node:sqlite` for reading local omp data. The installed plugin directory needs no `node_modules`. |
-| **Unified concurrency pool & queueing** | `omp_run`, `omp_run_parallel`, `omp_start`, and sidebar-launched runs share one global concurrency pool (`maxConcurrent`, default `16`). Extra work waits in a queue; `omp_wait` observes background jobs and `omp_cancel` terminates the full process tree. |
-| **Strict Settings, optional Caller Overrides** | Default model, thinking depth, permission mode, concurrency, timeouts, and Extensions/Skills/Rules switches are managed from the sidebar Settings and persisted to `~/.omp/agent/agy-omp-bridge.json`. Caller-supplied `model`, `thinking`, `permission_mode`, and `tools` are ignored unless **Allow caller overrides** is enabled. |
-| **Live model sync & fallback awareness** | Reads the local omp catalog on demand from `~/.omp/agent/` (`config.yml`, `models.yml`, `models.db`, and `agent.db`). During runs, fallback model switches are shown as requested → actual with an inline `fallback` tag, alongside centered event pills for model and retry events. |
-| **Tern-style borderless timeline** | Streaming italic Markdown thinking blocks with an elapsed timer, an aggregated tool-icon strip per step group, inline red/green diff code comparison (including native `omp` diff output), and a telemetry footer (`in / out / cache / ttft / tok/s`). |
-| **Antigravity theme & wallpaper sync** | Resolves the active Antigravity plugin theme at runtime and inlines its wallpaper as a CSP-compatible `data:` URI. Theme assets are read locally; no wallpaper files are distributed in this repository. |
-| **Prompt-cache friendly** | A pure CLI process bridge: it spawns `omp` directly, does not modify omp internals, and does not rewrite request prefixes, keeping omp's own prompt-cache behavior intact. |
-| **One-click resume handoff** | Runs expose a resumable `session_id`; the sidebar copies `omp --resume <session_id>` for handoff to an external terminal or Tern. |
-| **Universal provider & subscription quotas** | Auto-discovers every authenticated `omp` provider (Anthropic Claude, OpenAI Codex, GitHub Copilot, OpenCode Go, DeepSeek, Gemini, OpenRouter, local Ollama, and custom `models.yml`) and displays all supported subscription quota windows from `omp usage --json --redact`. Pure metered-API or local-model setups hide the quota UI automatically. Run history persists under `~/.omp/agent/agy-omp-bridge-runs/`. |
-| **0-AGY-token sidebar launcher** | Start omp tasks directly from the OMP Bridge sidebar without spending AGY model tokens (`omp_ui_run_send`). |
+- **Works with any `omp` provider, zero duplicate keys** — Authenticate once in `omp` (`omp login`, env vars, or `~/.omp/agent/models.yml`) for Anthropic Claude, OpenAI Codex, GitHub Copilot, OpenCode Go, DeepSeek, Gemini, OpenRouter, or local Ollama. The bridge auto-discovers your models, roles, and supported subscription quotas without ever storing API keys.
+- **Unified concurrency pool** — `omp_run`, `omp_run_parallel`, `omp_start`, and sidebar-launched runs share one global slot pool (default `16`) with automatic queueing, wait/cancel controls, and full process-tree cleanup.
+- **Borderless timeline & inline diffs** — Watch workers live in the Antigravity sidebar with streaming italic Markdown thinking blocks, elapsed timers, aggregated tool-icon strips, native red/green inline diffs, and per-run telemetry (`in / out / cache / ttft / tok/s`).
+- **Live fallback awareness** — If `omp` automatically falls back to another model mid-run (e.g., rate limit or region error), the sidebar updates the active model in real time with a `fallback` tag and an inline model-switch pill.
+- **Native theme & wallpaper sync** — Reads your active Antigravity theme plugin locally at runtime (including wallpapers as CSP-safe `data:` URIs) so the sidebar blends seamlessly into your workspace.
+- **Prompt-cache friendly & zero runtime deps** — Spawns your local `omp` binary directly over stdio without modifying `omp` internals or rewriting request prefixes. Uses only Node.js built-ins (including `node:sqlite`); the installed plugin needs no `node_modules`.
+
+---
+
+## Quick Start
+
+### Prerequisites
+
+- **Node.js ≥ 22.5** (required for built-in `node:sqlite`)
+- **[oh-my-pi (`omp`)](https://omp.sh)** installed and authenticated locally
+- **Google Antigravity**
+
+### Install
+
+Clone the repository and run the same three commands on **Windows, macOS, or Linux**:
+
+```bash
+npm install        # build-time devDependencies only (esbuild + MCP Apps SDK)
+npm run build:ui   # bundle ui-src/ into single-file ui/panel.html
+npm run setup      # install plugin to ~/.gemini/config/plugins/agy-omp-bridge/
+```
+
+Restart Antigravity (or refresh **Installed Plugins**), then open **OMP Bridge** from the left sidebar or side-pane `+` menu.
+
+- **Update:** `git pull` and re-run the three commands above.
+- **Uninstall:** `npm run uninstall-bridge`.
+
+---
+
+## How to Use
+
+### 1. Authenticate in `omp` (auto-discovered)
+
+Sign in or configure providers on the `omp` side — nothing needs to be re-entered in the bridge:
+
+```bash
+omp login          # OAuth / subscription providers (Claude, Codex, Copilot, OpenCode Go, etc.)
+```
+
+Custom OpenAI-compatible endpoints and API-key models in `~/.omp/agent/models.yml` or environment variables are picked up automatically as well. When you open **OMP Bridge**, your available models, roles, and supported subscription quotas (`omp usage --json --redact`) appear right away. If you only use metered APIs or local models, the quota section hides itself cleanly.
+
+### 2. Configure defaults in the Sidebar
+
+Open **OMP Bridge → Settings** to control:
+
+- **Model & Thinking** — searchable model picker + thinking effort (`off` → `max`).
+- **Permission Mode** — choose how much access workers get:
+
+| Mode | Capabilities |
+| :--- | :--- |
+| `read-only` *(default)* | Read, search, glob, grep, and web search only. |
+| `workspace-write` | Read/search + edit, write, bash, and todo in the workspace. |
+| `full` | Inherits `omp`'s default tool set and configured MCP servers. |
+
+- **Allow caller overrides** *(default: off)* — keeps your sidebar Settings strictly enforced unless you explicitly allow the calling model to override `model`, `thinking`, `permission_mode`, or `tools`.
+- **Concurrency, timeouts, and Extensions / Skills / Rules** — saved to `~/.omp/agent/agy-omp-bridge.json`.
+
+### 3. Delegate from Chat — or launch with 0 AGY tokens
+
+- **From Antigravity chat:** Ask Antigravity to offload research, coding, or review tasks to `omp` (single, parallel, or background).
+- **From the OMP Bridge sidebar:** Click **+ New** to send prompts straight to `omp` without spending any Antigravity tokens. Watch live progress, inspect inline red/green diffs, send follow-ups in the same session, stop runaway jobs, or copy `omp --resume <session_id>` with one click to continue in an external terminal or Tern.
+
+<details>
+<summary><strong>Optional: Auto-delegation snippet for Antigravity global rules (<code>~/.gemini/config/AGENTS.md</code>)</strong></summary>
+
+By default, the bridge's MCP instructions stay passive and only trigger when you mention `omp`. If you want Antigravity to offload heavy work automatically:
+
+```markdown
+- Delegate broad codebase research, routine multi-file coding/refactoring, unit tests, and independent code review to `agy-omp-bridge_omp-bridge` (`omp_run` for single tasks, `omp_run_parallel` for 2+ independent slices, `omp_start`/`omp_wait` for long background jobs).
+- Always pass `cwd` (the active project path) and omit `model`, `thinking`, and `permission_mode` so the bridge's saved Settings stay in control.
+- Keep planning, architectural decisions, visual review, and final diff/test verification in Antigravity.
+```
+
+</details>
+
+---
+
+## MCP Tools
+
+The bridge exposes 6 tools to Antigravity (internal sidebar actions use `_meta.ui.visibility: ["app"]` and stay hidden from the model):
+
+| Tool | Key Parameters | Purpose |
+| :--- | :--- | :--- |
+| `omp_list_models` | `include_quota?` | List authenticated/custom `omp` models, roles, bridge defaults, and optional live subscription quotas. |
+| `omp_run` | `task`, `cwd`, `session_id?`, `timeout?` | Run a single synchronous headless `omp` worker and return its answer, `session_id`, usage, and cost. |
+| `omp_run_parallel` | `tasks[]`, default `cwd` | Run 2+ independent workers concurrently in one MCP call, sharing the global slot pool. |
+| `omp_start` | `task`, `cwd`, `session_id?`, `timeout?` | Launch a background worker and return a `job_id` immediately. |
+| `omp_wait` | `job_id` / `job_ids[]`, `wait_timeout?` | Wait for one or more background jobs without cancelling them on wait timeout. |
+| `omp_cancel` | `job_id` / `run_id` | Cancel a running job and terminate its entire process tree. |
+
+*(Optional `model`, `thinking`, `permission_mode`, and `tools` overrides are accepted only when **Allow caller overrides** is enabled in Settings.)*
+
+---
 
 ## Architecture
 
 ```mermaid
 flowchart LR
     subgraph HOST["Google Antigravity"]
-        AI["Agent chat<br/>MCP client"]
-        PANEL["OMP Bridge sidebar<br/>MCP App UI"]
+        AI["Agent Chat<br/>MCP Client"]
+        PANEL["OMP Bridge Sidebar<br/>MCP App UI"]
     end
 
-    subgraph BRIDGE["agy-omp-bridge · zero runtime dependencies"]
-        MCP["omp-mcp.mjs<br/>MCP stdio server"]
-        POOL["Global concurrency pool<br/>queue + concurrency cap"]
-        STORE["Settings · model catalog<br/>quota · run store"]
-        THEME["agy-theme.mjs<br/>theme + wallpaper resolver"]
-        UI["App-only UI tools<br/>settings · runs · prompt launcher"]
+    subgraph BRIDGE["agy-omp-bridge (Zero Runtime Deps)"]
+        MCP["omp-mcp.mjs<br/>MCP stdio Server"]
+        POOL["Concurrency Pool<br/>Queue + Slot Cap"]
+        STORE["Catalog · Settings<br/>Quota · RunStore"]
+        THEME["agy-theme.mjs<br/>Theme &amp; Wallpaper Sync"]
     end
 
-    subgraph LOCAL["Local machine"]
-        OMP["Headless omp workers<br/>omp -p --mode=json --no-pty"]
-        CATALOG["~/.omp/agent<br/>config.yml · models.yml · models.db · agent.db"]
-        QUOTA["omp usage --json --redact"]
-        AGYCFG["~/.gemini/config<br/>active theme plugin + wallpaper"]
-        OUT["External terminal / Tern<br/>omp --resume session_id"]
+    subgraph LOCAL["Local Machine"]
+        OMP["Headless omp Workers<br/>omp -p --mode=json --no-pty"]
+        AGENT["~/.omp/agent<br/>config · models · db"]
+        USAGE["omp usage --json --redact"]
+        AGYCFG["~/.gemini/config<br/>Active Theme Plugin"]
+        TERM["External Terminal / Tern<br/>omp --resume session_id"]
     end
 
-    AI -->|"6 model-facing MCP tools"| MCP
-    PANEL -->|"app-only MCP tools"| MCP
+    AI -->|"6 MCP tools"| MCP
+    PANEL -->|"App-only tools"| MCP
     MCP --> POOL
     MCP --> STORE
-    MCP --> UI
-    STORE --> CATALOG
-    STORE --> QUOTA
-    UI --> THEME
+    MCP --> THEME
+    STORE --> AGENT
+    STORE --> USAGE
     THEME --> AGYCFG
-    POOL -->|"stdin prompt + NDJSON stream"| OMP
+    POOL -->|"stdin + NDJSON"| OMP
     OMP -.->|"session_id"| PANEL
-    PANEL -.->|"copy command"| OUT
+    PANEL -.->|"copy resume cmd"| TERM
 ```
 
-## Quick Start
+---
 
-### Prerequisites
+## Configuration & Development
 
-- **Node.js ≥ 22.5** (uses the built-in `node:sqlite` module).
-- **oh-my-pi (`omp`) CLI** installed and authenticated locally (`omp login`, environment variables, or `~/.omp/agent/models.yml`; `OMP_BIN` can point to the binary).
-- **Google Antigravity** installed; it hosts the plugin and the OMP Bridge sidebar.
+<details>
+<summary><strong>Environment variables (optional overrides)</strong></summary>
 
-### Install and update
-
-Run the same commands from the repository root on Windows, macOS, or Linux:
-
-```bash
-npm install        # install devDependencies for building the sidebar UI
-npm run build:ui   # bundle ui-src/ into ui/panel.html
-npm run setup      # install the plugin into ~/.gemini/config/plugins/agy-omp-bridge/
-```
-
-| Command | What it does |
-| --- | --- |
-| `npm install` | Installs build-time devDependencies (`esbuild`, `@modelcontextprotocol/ext-apps`). Runtime code uses only Node.js built-ins. |
-| `npm run build:ui` | Bundles `ui-src/` into the single-file MCP App `ui/panel.html`. |
-| `npm run setup` | Runs `install.mjs`: copies `omp-mcp.mjs`, `plugin.json`, `README.md`, `lib/`, `ui/`, and `assets/` into `~/.gemini/config/plugins/agy-omp-bridge/` (or `$AGY_CONFIG_DIR/plugins/agy-omp-bridge/`) and writes `mcp_config.json`. |
-
-Restart Antigravity (or refresh Installed Plugins), then open **OMP Bridge** from the sidebar or auxiliary pane. To update, pull the latest changes and repeat the same three commands. To remove the installed plugin, run `npm run uninstall-bridge`.
-
-> **Heads-up:** `npm run selftest` executes a real end-to-end MCP session and performs live headless `omp` calls (it expects a working, authenticated `omp` setup and may consume quota on your configured providers). Run it only when live calls are acceptable.
-
-### Environment variables
-
-**Core**
+Settings saved in the sidebar UI always take precedence over `OMP_BRIDGE_*` environment defaults.
 
 | Variable | Default | Description |
-| --- | --- | --- |
-| `OMP_BIN` | auto-detected | Path to the `omp` executable. When unset, the bridge probes common install locations and `PATH` (`where.exe omp` / `which omp`). |
-| `OMP_AGENT_DIR` | `~/.omp/agent` | omp data directory used for `config.yml`, `models.yml`, `models.db`, `agent.db`, settings, and run history. |
-| `AGY_CONFIG_DIR` | `~/.gemini/config` | Antigravity config directory used for plugin installation and active-theme/wallpaper lookup. |
-
-Provider credentials, custom models, and subscription quota data are managed by `omp` itself (`omp login`, environment variables, or `~/.omp/agent/models.yml`). The bridge reads them locally and never stores API keys; quota tracking runs `omp usage --json --redact`.
-
-**Bridge tuning** (saved sidebar settings override these defaults)
-
-| Variable | Default | Description |
-| --- | --- | --- |
-| `OMP_BRIDGE_SETTINGS` | `$OMP_AGENT_DIR/agy-omp-bridge.json` | Persistent sidebar settings JSON path. |
-| `OMP_BRIDGE_MODEL` | unset (omp default) | Default model override. |
-| `OMP_BRIDGE_THINKING` | `high` | Default thinking level: `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`. |
-| `OMP_BRIDGE_PERMISSION_MODE` | `read-only` | Default permission preset: `read-only`, `workspace-write`, `full`. |
+| :--- | :--- | :--- |
+| `OMP_BIN` | auto-detected | Explicit path to the `omp` executable (otherwise probed from common paths and `PATH`). |
+| `OMP_AGENT_DIR` | `~/.omp/agent` | Local `omp` data directory (`config.yml`, `models.yml`, `models.db`, `agent.db`, bridge settings & history). |
+| `AGY_CONFIG_DIR` | `~/.gemini/config` | Antigravity config directory used for plugin installation and active theme lookup. |
+| `OMP_BRIDGE_SETTINGS` | `$OMP_AGENT_DIR/agy-omp-bridge.json` | Persistent sidebar settings file path. |
+| `OMP_BRIDGE_RUNS_DIR` | `$OMP_AGENT_DIR/agy-omp-bridge-runs` | Persistent run history directory. |
+| `OMP_BRIDGE_MODEL` | unset (`omp` default) | Default model fallback. |
+| `OMP_BRIDGE_THINKING` | `high` | Default thinking depth (`off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`). |
+| `OMP_BRIDGE_PERMISSION_MODE` | `read-only` | Default permission preset (`read-only`, `workspace-write`, `full`). |
 | `OMP_BRIDGE_MAX_CONCURRENT` | `16` | Global concurrency pool size. |
-| `OMP_BRIDGE_TIMEOUT` | `900` | Default per-task wall timeout in seconds (`10`–`1800`). |
+| `OMP_BRIDGE_TIMEOUT` | `900` | Per-task wall timeout in seconds (`10`–`1800`). |
 | `OMP_BRIDGE_STARTUP_TIMEOUT` | `120` | Startup watchdog timeout in seconds (`10`–`600`). |
 | `OMP_BRIDGE_IDLE_TIMEOUT` | `300` | Idle watchdog timeout in seconds (`30`–`3600`). |
-| `OMP_BRIDGE_EXTENSIONS` | `false` | Enable omp extensions (`false` passes `--no-extensions`). |
-| `OMP_BRIDGE_SKILLS` | `true` | Enable omp skills (`false` passes `--no-skills`). |
-| `OMP_BRIDGE_RULES` | `true` | Enable omp rules (`false` passes `--no-rules`). |
-| `OMP_BRIDGE_ALLOW_CALLER_OVERRIDE` | `false` | Allow MCP callers to override settings (`model`, `thinking`, `permission_mode`, `tools`). |
-| `OMP_BRIDGE_RUNS_DIR` | `$OMP_AGENT_DIR/agy-omp-bridge-runs` | Persistent run-history directory. |
+| `OMP_BRIDGE_EXTENSIONS` | `false` | Enable `omp` extensions (`false` passes `--no-extensions`). |
+| `OMP_BRIDGE_SKILLS` | `true` | Enable `omp` skills (`false` passes `--no-skills`). |
+| `OMP_BRIDGE_RULES` | `true` | Enable `omp` rules (`false` passes `--no-rules`). |
+| `OMP_BRIDGE_ALLOW_CALLER_OVERRIDE` | `false` | Allow MCP callers to override saved model/thinking/permission settings. |
 
-### Settings and permission modes
-
-Sidebar settings are stored in `~/.omp/agent/agy-omp-bridge.json` (override with `OMP_BRIDGE_SETTINGS`) and take precedence over environment defaults. The Settings tab edits the default model (with a searchable picker), thinking depth, permission mode, **Allow caller overrides**, global concurrency, default/idle timeouts, and the Extensions / Skills / Rules switches.
-
-Unless **Allow caller overrides** is enabled (default off), MCP callers cannot override `model`, `thinking`, `permission_mode`, or `tools`; the saved settings are enforced.
-
-| `permission_mode` | `omp` flags | Capabilities |
-| --- | --- | --- |
-| `read-only` *(default)* | `--no-tools --tools=read,glob,grep,find,web_search` | Read-only research, review, and web search. |
-| `workspace-write` | `--tools=read,glob,grep,find,edit,write,bash,todo,web_search` | Edit files and run shell commands in the workspace. |
-| `full` | inherits `omp` defaults | Inherits `omp`'s default tool set and configured MCPs. |
-
-## How to Use
-
-1. **Sign in or configure models on the `omp` side (auto-discovered).** Run `omp login` in a terminal, or configure environment variables / `~/.omp/agent/models.yml`. `agy-omp-bridge` automatically reads `omp`'s authenticated models, roles, and supported subscription quotas — there is no need to re-enter API keys inside the plugin.
-2. **Delegate from Antigravity chat.** Ask the primary model to delegate a subtask to `omp`, or add a short primary/secondary routing rule to your Antigravity global rules (`~/.gemini/config/AGENTS.md`) so it hands off proactively. For example:
-   ```text
-   For coding, refactoring, and repository research subtasks, prefer delegating to omp via omp_run / omp_start; keep planning and final review in Antigravity.
-   ```
-3. **Monitor and launch with 0 AGY tokens from the sidebar.** The top-bar quota chip follows the default model's provider and shows each subscription window (hover for reset times); the detail view streams thinking, live tool calls, and red/green diffs; Settings holds the default model, permission mode, concurrency, and timeouts; one click copies `omp --resume <session_id>` for handoff to an external terminal or Tern.
-
-## MCP Tools
-
-The bridge exposes six model-facing MCP tools. The sidebar additionally uses app-only tools marked `_meta.ui.visibility: ["app"]`, which are hidden from the AI model.
-
-| Tool | Mode | Key parameters | Capability |
-| --- | --- | --- | --- |
-| `omp_list_models` | Model-facing | `include_quota?` | Lists authenticated and custom `omp` models plus `config.yml` roles and bridge defaults; optionally includes a live multi-provider subscription quota summary from `omp usage --json --redact`. |
-| `omp_run` | Model-facing | `task`, `cwd`, `model?`, `thinking?`, `permission_mode?`, `session_id?`, `tools?`, `timeout?` | Runs one synchronous headless `omp` task; returns the final answer, resumable `session_id`, usage, and cost. |
-| `omp_run_parallel` | Model-facing | `tasks[]`, default `cwd`/`model`/`thinking`/`permission_mode` | Runs 2+ independent tasks truly in parallel within one MCP call (per-item overrides supported) behind the shared concurrency pool. |
-| `omp_start` | Model-facing | `task`, `cwd`, `model?`, `thinking?`, `permission_mode?`, `session_id?`, `tools?`, `timeout?` | Starts an asynchronous background task and immediately returns a `job_id`. |
-| `omp_wait` | Model-facing | `job_id` or `job_ids[]`, `wait_timeout?` | Waits for one or more background jobs; a wait timeout does not cancel running jobs. |
-| `omp_cancel` | Model-facing | `job_id` (or `run_id`) | Cancels a running job and terminates its full process tree. |
-
-## OMP Bridge Sidebar
-
-- **Subagents / Runs:** live and historical run viewer with streaming timeline, one-click Stop, follow-up prompts, and a one-click `omp --resume <session_id>` copy button.
-- **New run:** direct 0-AGY-token prompt launcher with model, permission, and working-directory selection.
-- **Settings:** default model picker, thinking depth, permission mode, caller-override switch, concurrency, timeouts, Extensions / Skills / Rules switches, resume default; shows environment/provider discovery and a short pointer to local `omp` account management.
-- **Subscription quotas:** finds every supported subscription provider through `omp usage --json --redact`, renders each provider's quota windows with reset times in Settings, and keeps a compact top-bar chip that follows the default model's provider. Pure metered-API or local Ollama setups hide the quota UI automatically.
-- **Theme sync:** active Antigravity theme seeds and optional wallpaper (CSP-safe `data:` URI) resolved locally at runtime.
-- **Chinese / English UI:** the sidebar itself supports an in-panel language toggle.
-
-## Development
+</details>
 
 ```bash
 npm run check             # syntax-check all ESM modules
-npm run build:ui          # rebuild ui/panel.html after editing ui-src/
-npm run selftest          # live MCP + omp verification (real omp calls)
-npm run uninstall-bridge  # remove the installed plugin directory
+npm run build:ui          # rebuild single-file ui/panel.html after editing ui-src/
+npm run selftest          # end-to-end live MCP + omp check (makes real model calls)
+npm run uninstall-bridge  # remove installed plugin
 ```
 
-See [AGENTS.md](./AGENTS.md) for architecture boundaries and maintenance rules.
+See [AGENTS.md](./AGENTS.md) for codebase layout and contributor guidelines.
+
+---
 
 ## Credits & Acknowledgments
 
-- **[agy-dsh-bridge](./THIRD-PARTY-NOTICES.md)** (MIT, Copyright (c) 2026 agy-dsh-bridge contributors) — the sidebar MCP App UI skeleton (`ui-src/*`) was inspired by and adapted from `agy-dsh-bridge`. Its MIT license is preserved in full in [THIRD-PARTY-NOTICES.md](./THIRD-PARTY-NOTICES.md).
-- **oh-my-pi (`omp`)** — the local headless coding agent that performs the actual model execution. This repository invokes `omp` as an external CLI and does not bundle its source code.
-- **Tern** ([github.com/stencil-hq/tern](https://github.com/stencil-hq/tern), MIT) — inspiration for the timeline and inline-diff visual aesthetics and for external terminal handoff naming. This project is unofficial and has no affiliation with, sponsorship from, or endorsement by Tern; no Tern source code or assets are included in this repository.
-- **MCP Apps SDK & bundled front-end dependencies** — `@modelcontextprotocol/ext-apps`, `zod`, and their transitive dependencies are bundled into `ui/panel.html`; their notices and licenses are recorded in [THIRD-PARTY-NOTICES.md](./THIRD-PARTY-NOTICES.md).
-
-Google Antigravity and all other product names, logos, and trademarks are the property of their respective owners.
+- **[agy-dsh-bridge](./THIRD-PARTY-NOTICES.md)** (MIT, Copyright (c) 2026 agy-dsh-bridge contributors) — the sidebar MCP App UI skeleton (`ui-src/*`) was inspired by and adapted from `agy-dsh-bridge`. Its full MIT license and copyright notice are preserved in [THIRD-PARTY-NOTICES.md](./THIRD-PARTY-NOTICES.md).
+- **[oh-my-pi (`omp`)](https://omp.sh)** — the local headless coding agent powering worker execution and unified subscription quota reporting (`omp usage`).
+- **[Tern](https://github.com/stencil-hq/tern)** (MIT) — visual inspiration for the borderless timeline and inline diff aesthetics, and external terminal handoff naming. Unofficial and unaffiliated; no Tern source code or assets are included in this repository.
+- **MCP Apps SDK & bundled UI dependencies** — `@modelcontextprotocol/ext-apps`, `zod`, and transitive dependencies bundled into `ui/panel.html` are listed in [THIRD-PARTY-NOTICES.md](./THIRD-PARTY-NOTICES.md).
 
 ## License
 
-This project is licensed under the [MIT License](./LICENSE). Third-party components and inspiration sources are documented in [THIRD-PARTY-NOTICES.md](./THIRD-PARTY-NOTICES.md).
+Released under the [MIT License](./LICENSE).
 
 ---
 
 <p align="center">
-  <a href="./README.zh-CN.md">简体中文文档</a> · <a href="./LICENSE">MIT License</a> · <a href="./THIRD-PARTY-NOTICES.md">Third-Party Notices</a>
+  <a href="./README.zh-CN.md">简体中文文档</a> &nbsp;·&nbsp; <a href="./LICENSE">MIT License</a> &nbsp;·&nbsp; <a href="./THIRD-PARTY-NOTICES.md">Third-Party Notices</a>
 </p>
