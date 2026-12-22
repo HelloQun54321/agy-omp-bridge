@@ -1,10 +1,30 @@
 import { App, applyDocumentTheme, applyHostStyleVariables } from '@modelcontextprotocol/ext-apps';
 
 interface QuotaWindow {
-  key: string;
-  label?: string;
-  percent: number | null;
-  resetsAt: string | null;
+  id: string;
+  label: string;
+  shortLabel?: string;
+  percent: number;
+  status?: string;
+  resetsAt?: number | string | null;
+}
+
+interface QuotaProvider {
+  provider: string;
+  title: string;
+  accountLabel?: string;
+  fetchedAt?: number;
+  windows: QuotaWindow[];
+}
+
+interface QuotaPayload {
+  ok: boolean;
+  configured?: boolean;
+  source?: string;
+  fetchedAt?: number;
+  error?: string | null;
+  providers?: QuotaProvider[];
+  windows?: QuotaWindow[];
 }
 
 interface ModelItem {
@@ -35,14 +55,7 @@ interface Snapshot {
   };
   roles: Record<string, string>;
   providers: Array<{ id: string; authenticated: boolean; models: ModelItem[] }>;
-  quota: {
-    ok: boolean;
-    configured?: boolean;
-    keySource: string | null;
-    error: string | null;
-    windows: QuotaWindow[];
-    fetchedAt?: number;
-  };
+  quota: QuotaPayload;
   pool: { active: number; max: number; queued: number };
   runs: Array<any>;
 }
@@ -172,6 +185,8 @@ const I18N = {
     followupPlaceholder: '继续追问或下达下一步指令...',
     stop: '停止',
     refreshQuota: '刷新额度',
+    quotaHeading: '订阅额度',
+    quotaNoWindows: '暂无用量窗口',
     copyTern: 'Tern 接管',
     copied: '已复制',
     thinkingLabel: '思考',
@@ -201,6 +216,7 @@ const I18N = {
     lblSkills: 'Skills',
     lblRules: 'Rules',
     envHeading: '环境与渠道',
+    envHint: '账号与自定义模型由本地 omp 管理（终端运行 omp login 或编辑 ~/.omp/agent/models.yml），插件自动识别，无需在此重复填 Key。',
     summaryAdv: '运行环境与已发现渠道',
     colProvider: '渠道',
     colAuth: '鉴权',
@@ -209,8 +225,6 @@ const I18N = {
     save: '保存',
     savedBtn: '已保存',
     resetBtn: '已恢复',
-    winLabels: { rolling: '5 小时', weekly: '本周', monthly: '本月' } as Record<string, string>,
-    miniLabels: { rolling: '5h', weekly: '周', monthly: '月' } as Record<string, string>,
     resetsAt: (s: string) => `重置于 ${s}`,
     authOk: '已就绪',
     authCustom: '自定义',
@@ -246,6 +260,8 @@ const I18N = {
     followupPlaceholder: 'What are we cooking?',
     stop: 'Stop',
     refreshQuota: 'Refresh quota',
+    quotaHeading: 'Subscription Quota',
+    quotaNoWindows: 'No quota windows',
     copyTern: 'Tern',
     copied: 'Copied',
     thinkingLabel: 'Thought',
@@ -275,6 +291,7 @@ const I18N = {
     lblSkills: 'Skills',
     lblRules: 'Rules',
     envHeading: 'Environment',
+    envHint: 'Accounts and custom models are managed locally by omp (run omp login or edit ~/.omp/agent/models.yml) and auto-discovered here — no API keys are stored in the bridge.',
     summaryAdv: 'Environment & Providers',
     colProvider: 'Provider',
     colAuth: 'Auth',
@@ -283,8 +300,6 @@ const I18N = {
     save: 'Save',
     savedBtn: 'Saved',
     resetBtn: 'Reset',
-    winLabels: { rolling: '5h', weekly: 'Weekly', monthly: 'Monthly' } as Record<string, string>,
-    miniLabels: { rolling: '5h', weekly: 'W', monthly: 'M' } as Record<string, string>,
     resetsAt: (s: string) => `Resets ${s}`,
     authOk: 'Ready',
     authCustom: 'Custom',
@@ -413,13 +428,129 @@ function fmtRelTime(ts: number | null | undefined): string {
   return `${Math.floor(hr / 24)}d`;
 }
 
-function fmtReset(iso: string | null): string {
-  if (!iso) return '';
-  try {
-    return new Date(iso).toLocaleString([], { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
-  } catch {
-    return iso;
+function fmtQuotaReset(value: number | string | null | undefined): string {
+  if (value === null || value === undefined || value === '') return '';
+  let date: Date;
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    date = new Date(value < 1e12 ? value * 1000 : value);
+  } else {
+    const raw = String(value).trim();
+    const num = Number(raw);
+    if (raw !== '' && Number.isFinite(num)) {
+      date = new Date(num < 1e12 ? num * 1000 : num);
+    } else {
+      date = new Date(raw);
+    }
   }
+  if (Number.isNaN(date.getTime())) return typeof value === 'string' ? value : '';
+  return date.toLocaleString([], { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
+}
+
+function normQuotaKey(value: string): string {
+  return value.trim().toLowerCase().replace(/[_-]+/g, ' ').replace(/\s+/g, ' ');
+}
+
+const QUOTA_WIN_LABELS_ZH: Record<string, string> = {
+  '5 hour': '5 小时',
+  '5hour': '5 小时',
+  '5h': '5 小时',
+  '5 hour rolling': '5 小时',
+  rolling: '5 小时',
+  session: '5 小时',
+  weekly: '本周',
+  week: '本周',
+  '7 day': '本周',
+  '7d': '本周',
+  '7day': '本周',
+  monthly: '本月',
+  month: '本月',
+  '30 day': '本月',
+  '30d': '本月',
+  '30day': '本月',
+};
+
+const QUOTA_SHORT_ZH: Record<string, string> = {
+  '5 hour': '5h',
+  '5hour': '5h',
+  '5h': '5h',
+  '5 hour rolling': '5h',
+  rolling: '5h',
+  session: '5h',
+  weekly: '周',
+  week: '周',
+  '7 day': '周',
+  '7d': '周',
+  '7day': '周',
+  monthly: '月',
+  month: '月',
+  '30 day': '月',
+  '30d': '月',
+  '30day': '月',
+};
+
+const QUOTA_SHORT_EN: Record<string, string> = {
+  '5 hour': '5h',
+  '5hour': '5h',
+  '5h': '5h',
+  '5 hour rolling': '5h',
+  rolling: '5h',
+  session: '5h',
+  weekly: 'W',
+  week: 'W',
+  '7 day': 'W',
+  '7d': 'W',
+  '7day': 'W',
+  monthly: 'M',
+  month: 'M',
+  '30 day': 'M',
+  '30d': 'M',
+  '30day': 'M',
+};
+
+function quotaWindowLabel(w: QuotaWindow): string {
+  const raw = String(w.label || '').trim();
+  const id = String(w.id || '').trim();
+  if (lang === 'zh') {
+    const mapped = QUOTA_WIN_LABELS_ZH[normQuotaKey(raw)] || QUOTA_WIN_LABELS_ZH[normQuotaKey(id)];
+    if (mapped) return mapped;
+  }
+  return raw || id || 'Quota';
+}
+
+function quotaShortLabel(w: QuotaWindow): string {
+  const raw = String(w.label || '').trim();
+  const id = String(w.id || '').trim();
+  if (lang === 'zh') {
+    const mapped = QUOTA_SHORT_ZH[normQuotaKey(id)] || QUOTA_SHORT_ZH[normQuotaKey(raw)];
+    if (mapped) return mapped;
+  }
+  if (w.shortLabel && String(w.shortLabel).trim()) return String(w.shortLabel).trim();
+  if (lang === 'en') {
+    const mapped = QUOTA_SHORT_EN[normQuotaKey(id)] || QUOTA_SHORT_EN[normQuotaKey(raw)];
+    if (mapped) return mapped;
+  }
+  return raw || id || 'Q';
+}
+
+function quotaProviderList(quota: QuotaPayload | undefined): QuotaProvider[] {
+  if (!quota) return [];
+  if (Array.isArray(quota.providers)) return quota.providers;
+  if (Array.isArray(quota.windows) && quota.windows.length > 0) {
+    return [{ provider: 'default', title: quota.source || 'Quota', windows: quota.windows }];
+  }
+  return [];
+}
+
+function pickQuotaProvider(providers: QuotaProvider[], defaultModel?: string | null): QuotaProvider | null {
+  if (!providers.length) return null;
+  const model = String(defaultModel || '').trim();
+  const sep = model.search(/[/:]/);
+  const prefix = sep > 0 ? model.slice(0, sep).trim().toLowerCase() : '';
+  if (prefix) {
+    const hit = providers.find((p) => String(p.provider || '').trim().toLowerCase() === prefix);
+    if (hit) return hit;
+  }
+  return providers[0];
 }
 
 function pctTone(pct: number | null): string {
@@ -819,8 +950,12 @@ function applyLabels() {
   stopBtn.setAttribute('aria-label', L.stop);
   $('detail-resume-btn').textContent = L.copyTern;
   const quotaSummary = $('quota-summary');
-  quotaSummary.title = L.refreshQuota;
   quotaSummary.setAttribute('aria-label', L.refreshQuota);
+  const quotaRefreshBtn = $('quota-refresh-btn');
+  quotaRefreshBtn.title = L.refreshQuota;
+  quotaRefreshBtn.setAttribute('aria-label', L.refreshQuota);
+  $('quota-heading').textContent = L.quotaHeading;
+  $('env-hint').textContent = L.envHint;
 
   $('model-heading').textContent = L.modelHeading;
   $('lbl-default-model').textContent = L.lblDefaultModel;
@@ -844,7 +979,7 @@ function applyLabels() {
 
   renderPermOptions();
   if (snapshot) {
-    renderQuota(snapshot.quota);
+    renderQuota(snapshot.quota, snapshot.effective.defaultModel);
     renderModelPickerTitle();
     renderModelPickerList();
     renderEnvironment(snapshot);
@@ -856,61 +991,113 @@ function applyLabels() {
   }
 }
 
-function renderQuota(quota: Snapshot['quota'] | undefined) {
+function renderQuota(quota: Snapshot['quota'] | undefined, defaultModel?: string | null) {
   const L = t();
   const summary = $('quota-summary');
   const summaryItems = $('quota-summary-items');
   const card = $('quota-card');
   const grid = $('quota-grid');
   const errEl = $('quota-error');
-  const updatedEl = $('quota-updated');
 
-  if (!quota) {
+  const hideSummary = () => {
     summary.hidden = true;
     summaryItems.innerHTML = '';
+    summary.title = '';
+  };
+
+  if (!quota) {
+    hideSummary();
     card.hidden = true;
+    grid.innerHTML = '';
+    errEl.hidden = true;
+    errEl.textContent = '';
+    return;
+  }
+
+  const providers = quotaProviderList(quota);
+  const fatal = quota.ok === false && providers.length === 0 && quota.configured !== false && Boolean(quota.error);
+
+  if (providers.length === 0 && !fatal) {
+    hideSummary();
+    card.hidden = true;
+    grid.innerHTML = '';
+    errEl.hidden = true;
+    errEl.textContent = '';
     return;
   }
 
   card.hidden = false;
-  updatedEl.textContent = quota.keySource || '';
+  const errText = quota.ok === false && quota.error ? String(quota.error) : '';
+  errEl.hidden = !errText;
+  errEl.textContent = errText;
 
-  if (!quota.ok) {
-    summary.hidden = true;
-    summaryItems.innerHTML = '';
-    grid.innerHTML = '';
-    errEl.textContent = quota.error || 'Quota unavailable';
-    errEl.hidden = false;
-    return;
-  }
-
-  errEl.hidden = true;
-  summaryItems.innerHTML = quota.windows
-    .map((w) => {
-      const pct = w.percent === null || w.percent === undefined ? null : Math.round(w.percent);
-      const cls = pctTone(pct);
-      return `<span class="mini-quota-chip">${esc(L.miniLabels[w.key] || w.key)} <strong class="${cls}">${pct === null ? '?' : `${pct}%`}</strong></span>`;
-    })
-    .join('');
-  summary.hidden = quota.windows.length === 0;
-
-  grid.innerHTML = quota.windows
-    .map((w) => {
-      const pct = w.percent === null || w.percent === undefined ? 0 : Math.min(100, Math.max(0, w.percent));
-      const cls = pctTone(w.percent);
-      const resetText = w.resetsAt ? L.resetsAt(fmtReset(w.resetsAt)) : '';
+  grid.innerHTML = providers
+    .map((p) => {
+      const windows = Array.isArray(p.windows) ? p.windows : [];
+      const winsHtml = windows.length
+        ? windows
+            .map((w) => {
+              const hasPct = typeof w.percent === 'number' && Number.isFinite(w.percent);
+              const pct = hasPct ? w.percent : null;
+              const width = pct === null ? 0 : Math.min(100, Math.max(0, pct));
+              const cls = pctTone(pct);
+              const reset = fmtQuotaReset(w.resetsAt);
+              const resetText = reset ? L.resetsAt(reset) : '';
+              return `
+                <div class="quota-col">
+                  <div class="quota-col-head">
+                    <span class="quota-label">${esc(quotaWindowLabel(w))}</span>
+                    <span class="quota-pct ${cls}">${pct === null ? '?' : `${Math.round(pct)}%`}</span>
+                  </div>
+                  <div class="quota-bar-track"><div class="quota-bar-fill ${cls}" style="width:${width}%"></div></div>
+                  <div class="quota-reset">${esc(resetText)}</div>
+                </div>
+              `;
+            })
+            .join('')
+        : `<p class="quota-empty">${esc(L.quotaNoWindows)}</p>`;
+      const account = p.accountLabel
+        ? `<span class="quota-provider-account">${esc(p.accountLabel)}</span>`
+        : '';
       return `
-        <div class="quota-col">
-          <div class="quota-col-head">
-            <span class="quota-label">${esc(L.winLabels[w.key] || w.label || w.key)}</span>
-            <span class="quota-pct ${cls}">${w.percent === null ? '?' : `${Math.round(pct)}%`}</span>
+        <div class="quota-provider" data-provider="${esc(p.provider || '')}">
+          <div class="quota-provider-head">
+            <span class="quota-provider-title">${esc(p.title || p.provider || 'Quota')}</span>
+            ${account}
           </div>
-          <div class="quota-bar-track"><div class="quota-bar-fill ${cls}" style="width:${pct}%"></div></div>
-          <div class="quota-reset">${esc(resetText)}</div>
+          <div class="quota-strip">${winsHtml}</div>
         </div>
       `;
     })
     .join('');
+
+  const active = pickQuotaProvider(providers, defaultModel);
+  const activeWindows = active && Array.isArray(active.windows) ? active.windows : [];
+  if (!active || activeWindows.length === 0) {
+    hideSummary();
+    return;
+  }
+
+  summaryItems.innerHTML = activeWindows
+    .map((w) => {
+      const pct = typeof w.percent === 'number' && Number.isFinite(w.percent) ? Math.round(w.percent) : null;
+      const cls = pctTone(pct);
+      return `<span class="mini-quota-chip">${esc(quotaShortLabel(w))} <strong class="${cls}">${pct === null ? '?' : `${pct}%`}</strong></span>`;
+    })
+    .join('');
+
+  const tipLines: string[] = [];
+  if (providers.length > 1) {
+    tipLines.push(`${active.title}${active.accountLabel ? ` · ${active.accountLabel}` : ''}`);
+  }
+  for (const w of activeWindows) {
+    const pct = typeof w.percent === 'number' && Number.isFinite(w.percent) ? `${Math.round(w.percent)}%` : '?';
+    const reset = fmtQuotaReset(w.resetsAt);
+    tipLines.push(`${quotaWindowLabel(w)} ${pct}${reset ? ` · ${L.resetsAt(reset)}` : ''}`);
+  }
+  summary.title = `${tipLines.join('\n')}\n${L.refreshQuota}`;
+  summary.setAttribute('aria-label', `${tipLines.join(' · ')} · ${L.refreshQuota}`);
+  summary.hidden = false;
 }
 
 function renderPermOptions() {
@@ -2754,7 +2941,7 @@ function hydrateSettingsForm(snap: Snapshot) {
 function renderSnapshot(snap: Snapshot) {
   snapshot = snap;
   updatePoolAndBadge(snap.runs, snap.pool);
-  renderQuota(snap.quota);
+  renderQuota(snap.quota, snap.effective.defaultModel);
   populateNewRunModels(snap);
   hydrateSettingsForm(snap);
   renderEnvironment(snap);

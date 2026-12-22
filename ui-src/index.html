@@ -178,21 +178,21 @@
       <section id="view-settings" class="settings-pane" role="tabpanel" aria-labelledby="tab-settings" hidden>
         <div class="settings-scroll">
           <div class="settings-inner">
-            <!-- 1. OpenCode Go quota -->
+            <!-- 1. Subscription quotas (auto-hidden when no subscription providers are discovered) -->
             <section id="quota-card" class="flat-section" aria-labelledby="quota-heading" hidden>
               <div class="section-head">
                 <div class="section-head-text">
-                  <h2 id="quota-heading">OpenCode Go</h2>
+                  <h2 id="quota-heading">订阅额度</h2>
                 </div>
                 <div class="section-head-right">
-                  <span id="quota-updated" class="dim-text"></span>
+                  <span id="quota-source" class="quota-source">omp usage</span>
                   <button id="quota-refresh-btn" type="button" class="icon-btn icon-btn-sm" title="刷新额度" aria-label="Refresh quota">
                     <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 8a5 5 0 1 1-1.35-3.4"/><path d="M13 2.5v2.6h-2.6"/></svg>
                   </button>
                 </div>
               </div>
               <div class="group-box">
-                <div id="quota-grid" class="quota-strip"></div>
+                <div id="quota-grid" class="quota-providers"></div>
                 <p id="quota-error" class="inline-alert" hidden></p>
               </div>
             </section>
@@ -407,6 +407,7 @@
                     </div>
                   </details>
                 </div>
+                <p id="env-hint" class="section-hint"></p>
               </section>
             </form>
           </div>

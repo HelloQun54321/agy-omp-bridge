@@ -20,7 +20,7 @@ import {
   SERVER_VERSION,
   THINKING_LEVELS,
 } from './lib/constants.mjs';
-import { formatQuotaSummaryLine, getOpenCodeGoQuota } from './lib/ocgo-quota.mjs';
+import { formatQuotaSummaryLine, getOmpUsageQuota } from './lib/omp-quota.mjs';
 import { getOmpBinInfo } from './lib/omp-bin.mjs';
 import { spawnOmpRun } from './lib/omp-runner.mjs';
 import { RunStore } from './lib/run-store.mjs';
@@ -179,7 +179,7 @@ function buildToolsList() {
         properties: {
           include_quota: {
             type: 'boolean',
-            description: 'Also include live OpenCode Go quota summary (default false).',
+            description: 'Also include live omp usage subscription quota summary (default false).',
           },
         },
       },
@@ -350,7 +350,7 @@ function buildToolsList() {
     },
     {
       name: 'omp_ui_quota',
-      description: 'Fetch OpenCode Go quota status.',
+      description: 'Fetch omp usage subscription quota status for configured providers.',
       inputSchema: { type: 'object', properties: { refresh: { type: 'boolean' } } },
       _meta: { ui: { visibility: ['app'] } },
     },
@@ -708,7 +708,7 @@ async function handleListModels(args) {
 
   let quota = null;
   if (args?.include_quota) {
-    quota = await getOpenCodeGoQuota();
+    quota = await getOmpUsageQuota();
     const qLine = formatQuotaSummaryLine(quota);
     if (qLine) lines.push(`\n${qLine}`);
   }
@@ -930,7 +930,7 @@ async function buildSnapshot(refreshQuota = false) {
   const bin = getOmpBinInfo({ refresh: refreshQuota });
   const catalog = loadOmpCatalog();
   const { settingsPath, overrides, effective } = resolveEffectiveSettings();
-  const quota = await getOpenCodeGoQuota({ refresh: refreshQuota });
+  const quota = await getOmpUsageQuota({ refresh: refreshQuota });
   return {
     version: SERVER_VERSION,
     serverName: process.env.OMP_BRIDGE_MCP_NAME || DEFAULT_MCP_SERVER_KEY,
@@ -1012,7 +1012,7 @@ async function handleCall(params, requestId) {
         return { content: [{ type: 'text', text: 'reset' }], structuredContent: snap };
       }
       case 'omp_ui_quota': {
-        const quota = await getOpenCodeGoQuota({ refresh: Boolean(args?.refresh) });
+        const quota = await getOmpUsageQuota({ refresh: Boolean(args?.refresh) });
         return { content: [{ type: 'text', text: formatQuotaSummaryLine(quota) || quota.error || 'ok' }], structuredContent: quota };
       }
       case 'omp_ui_theme': {

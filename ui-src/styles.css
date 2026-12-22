@@ -673,7 +673,7 @@ html, body {
   color: var(--fg-tertiary);
 }
 
-/* Compact ocgo quota summary in the sub-toolbar */
+/* Compact multi-provider quota summary in the sub-toolbar */
 .quota-summary {
   display: inline-flex;
   align-items: center;
@@ -1962,6 +1962,29 @@ html, body {
 
 .section-desc:empty { display: none; }
 
+.section-hint {
+  margin: 10px 2px 0;
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: var(--fg-tertiary);
+}
+
+.section-hint:empty { display: none; }
+
+.quota-source {
+  margin-right: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  background: rgba(255, 255, 255, 0.055);
+  color: var(--fg-tertiary);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  letter-spacing: 0.02em;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
 .section-head-right {
   display: flex;
   align-items: center;
@@ -1979,7 +2002,6 @@ html, body {
 }
 
 .group-box .setting-row,
-.group-box .quota-strip,
 .group-box .mcp-checklist,
 .group-box .adv-disclosure,
 .group-box .kv-list,
@@ -1989,12 +2011,62 @@ html, body {
   margin-top: -1px;
 }
 
-/* Quota strip */
+/* Quota providers & strip */
+.quota-providers {
+  display: flex;
+  flex-direction: column;
+}
+
+.quota-provider {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.quota-provider + .quota-provider {
+  border-top: 1px solid rgba(255, 255, 255, 0.055);
+  margin-top: -1px;
+}
+
+.quota-provider-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  padding: 12px 16px 0;
+}
+
+.quota-provider-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  color: var(--fg-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.quota-provider-account {
+  font-size: 11.5px;
+  color: var(--fg-tertiary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .quota-strip {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 22px;
-  padding: 14px 16px;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 16px 22px;
+  padding: 12px 16px 14px;
+}
+
+.quota-empty {
+  grid-column: 1 / -1;
+  margin: 0;
+  font-size: 12px;
+  color: var(--fg-tertiary);
 }
 
 .quota-col {
@@ -2556,7 +2628,8 @@ details[open] > summary > .disclosure-caret { transform: rotate(90deg); }
 /* Narrow side pane */
 @media (max-width: 420px) {
   :root { --gutter: 12px; }
-  .quota-strip { gap: 12px; padding: 12px; }
+  .quota-provider-head { padding: 10px 12px 0; }
+  .quota-strip { gap: 12px; padding: 10px 12px 12px; }
   .setting-row, .setting-row-stack { padding-left: 12px; padding-right: 12px; }
   .seg-btn { font-size: 12px; padding: 0 3px; }
   .nav-tab { padding: 0 10px; }

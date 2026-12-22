@@ -1,6 +1,6 @@
 # AGENTS.md — agy-omp-bridge
 
-Zero-runtime-dependency MCP bridge and Antigravity sidebar plugin (MCP App) connecting Google Antigravity (`agy`) to local `oh-my-pi` (`omp`) headless workers, with unified OpenCode Go concurrency control and quota tracking.
+Zero-runtime-dependency MCP bridge and Antigravity sidebar plugin (MCP App) connecting Google Antigravity (`agy`) to local `oh-my-pi` (`omp`) headless workers, with unified multi-provider concurrency control and subscription quota tracking via `omp usage --json --redact`.
 
 ## 这是什么
 
@@ -40,7 +40,7 @@ agy-omp-bridge/
 │  ├─ omp-bin.mjs           # Locate omp executable & version
 │  ├─ settings.mjs          # Persistent settings (~/.omp/agent/agy-omp-bridge.json)
 │  ├─ catalog.mjs           # Read ~/.omp/agent/{config.yml,models.yml,models.db,agent.db}
-│  ├─ ocgo-quota.mjs        # OpenCode Go quota resolver & fetcher
+│  ├─ omp-quota.mjs         # Universal multi-provider quota fetcher via omp usage --json --redact
 │  ├─ agy-theme.mjs         # Resolve active Antigravity theme & CSP-safe wallpaper data URL
 │  ├─ run-store.mjs         # Persistent run history & live event log
 │  └─ omp-runner.mjs        # Headless omp --mode=json spawner, NDJSON parser & watchdogs

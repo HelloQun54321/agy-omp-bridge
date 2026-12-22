@@ -10,7 +10,8 @@
 
 <p align="center">
   <strong>零运行时依赖的 MCP 桥接器与 Antigravity 侧边栏插件（MCP App）</strong><br />
-  将 Google Antigravity（<code>agy</code>）中的编码与推理子任务委派给本地 <code>oh-my-pi</code>（<code>omp</code>）无头工作进程。
+  将 Google Antigravity（<code>agy</code>）中的编码与推理子任务委派给本地 <code>oh-my-pi</code>（<code>omp</code>）无头工作进程。<br />
+  兼容所有 <code>omp</code> Provider —— Anthropic Claude、OpenAI Codex、GitHub Copilot、OpenCode Go、DeepSeek、Gemini、OpenRouter、本地 Ollama 与自定义 <code>models.yml</code>。
 </p>
 
 <p align="center">
@@ -35,7 +36,7 @@
 | **自动同步 Antigravity 激活主题壁纸** | 运行时解析当前激活的 Antigravity 插件主题，并将其壁纸内联为 CSP 兼容的 `data:` URI。主题资源纯本地读取，本仓库不随仓库分发任何壁纸文件。 |
 | **Prompt Cache 友好** | 纯 CLI 进程桥：直接启动 `omp` 进程，不修改 omp 底层实现，也不改写请求前缀，保留 omp 自身的 prompt cache 行为。 |
 | **一键复制 `omp --resume <session_id>`** | 每次运行都会返回可续聊的 `session_id`；侧边栏可一键复制 `omp --resume <session_id>` 命令，交接至外部终端或 Tern。 |
-| **OpenCode Go 额度与运行历史** | 实时显示 OpenCode Go 5 小时（rolling）、Weekly、Monthly 额度（60 秒缓存），并在 `~/.omp/agent/agy-omp-bridge-runs/` 持久化运行历史。 |
+| **通用多 Provider 与订阅额度** | 自动识别所有已认证的 `omp` Provider（Anthropic Claude、OpenAI Codex、GitHub Copilot、OpenCode Go、DeepSeek、Gemini、OpenRouter、本地 Ollama 与自定义 `models.yml`），并通过 `omp usage --json --redact` 展示所有受支持的订阅额度窗口。纯按量 API 或本地模型环境会自动隐藏额度 UI；运行历史持久化在 `~/.omp/agent/agy-omp-bridge-runs/`。 |
 | **0-AGY-Token 侧栏快捷发起** | 直接在 OMP Bridge 侧边栏发起 omp 任务，不消耗 AGY 模型 Token（`omp_ui_run_send`）。 |
 
 ## 架构
@@ -58,7 +59,7 @@ flowchart LR
     subgraph LOCAL["本地环境"]
         OMP["无头 omp 工作进程<br/>omp -p --mode=json --no-pty"]
         CATALOG["~/.omp/agent<br/>config.yml · models.yml · models.db · agent.db"]
-        QUOTA["OpenCode Go 用量 API"]
+        QUOTA["omp usage --json --redact"]
         AGYCFG["~/.gemini/config<br/>激活主题插件与壁纸"]
         OUT["外部终端 / Tern<br/>omp --resume session_id"]
     end
@@ -82,7 +83,7 @@ flowchart LR
 ### 前置条件
 
 - **Node.js ≥ 22.5**（使用内置 `node:sqlite` 模块）。
-- **oh-my-pi（`omp`）CLI** 已安装并在本地完成登录认证（也可通过 `OMP_BIN` 指定路径）。
+- **oh-my-pi（`omp`）CLI** 已安装并在本地完成登录认证（`omp login`、环境变量或 `~/.omp/agent/models.yml`；也可通过 `OMP_BIN` 指定路径）。
 - **Google Antigravity** 已安装；插件与 OMP Bridge 侧边栏运行在 Antigravity 中。
 
 ### 安装与更新
@@ -103,7 +104,7 @@ npm run setup      # 安装插件到 ~/.gemini/config/plugins/agy-omp-bridge/
 
 安装完成后重启 Antigravity（或刷新已安装插件），然后在侧边栏或辅助面板打开 **OMP Bridge**。更新时拉取最新代码并重复上述三条命令即可；卸载已安装插件可运行 `npm run uninstall-bridge`。
 
-> **注意：** `npm run selftest` 会执行真实的端到端 MCP 会话，并发起真实的无头 `omp` 调用（需要可用的、已认证的 OpenCode Go 环境，且可能消耗额度）。仅在你确实希望执行真实调用时运行。
+> **注意：** `npm run selftest` 会执行真实的端到端 MCP 会话，并发起真实的无头 `omp` 调用（需要可用的、已认证的 `omp` 环境，且可能消耗你所配置 Provider 的额度）。仅在你确实希望执行真实调用时运行。
 
 ### 环境变量
 
@@ -113,8 +114,9 @@ npm run setup      # 安装插件到 ~/.gemini/config/plugins/agy-omp-bridge/
 | --- | --- | --- |
 | `OMP_BIN` | 自动探测 | `omp` 可执行文件路径。未设置时会探测常见安装位置与 `PATH`（`where.exe omp` / `which omp`）。 |
 | `OMP_AGENT_DIR` | `~/.omp/agent` | omp 数据目录，用于读取 `config.yml`、`models.yml`、`models.db`、`agent.db`，以及保存设置与运行历史。 |
-| `OPENCODE_GO_API_KEY` | 未设置 | 用于 OpenCode Go 额度查询的 API Key。读取顺序：此环境变量 → `agent.db`（`auth_credentials`，provider `opencode-go`）→ `~/.local/share/opencode/auth.json`。 |
 | `AGY_CONFIG_DIR` | `~/.gemini/config` | Antigravity 配置目录，用于插件安装路径与激活主题/壁纸解析。 |
+
+Provider 凭据、自定义模型与订阅额度数据均由 `omp` 自身管理（`omp login`、环境变量或 `~/.omp/agent/models.yml`）。插件仅在本地读取，不保存 API Key；额度跟踪通过 `omp usage --json --redact` 完成。
 
 **桥接调优变量**（侧边栏保存的设置优先于这些默认值）
 
@@ -146,13 +148,22 @@ npm run setup      # 安装插件到 ~/.gemini/config/plugins/agy-omp-bridge/
 | `workspace-write` | `--tools=read,glob,grep,find,edit,write,bash,todo,web_search` | 可编辑工作区文件并执行 shell 命令。 |
 | `full` | 继承 `omp` 默认 | 继承 `omp` 默认工具集及已配置的 MCP。 |
 
+## 使用方法
+
+1. **在 `omp` 侧登录或配置模型（自动识别）**：在终端运行 `omp login`，或配置环境变量 / `~/.omp/agent/models.yml`。`agy-omp-bridge` 会自动读取 `omp` 已认证的模型、角色与受支持的订阅额度，无需在插件里重复填写 API Key。
+2. **在 Antigravity 对话中委派**：可以直接要求主模型用 `omp` 委派子任务，也可以在 Antigravity 全局规则（`~/.gemini/config/AGENTS.md`）中配置主从分工规则，让主模型主动把编码/研究任务交给 `omp`。例如：
+   ```text
+   编码、重构与仓库调研类子任务优先通过 omp_run / omp_start 委派给 omp；规划与最终审阅留在 Antigravity。
+   ```
+3. **在侧边栏监控与 0-Token 发起**：顶部多套餐额度条会跟随默认模型所属 Provider 展示各订阅窗口（悬停可看重置时间）；详情页实时流式展示思考、工具调用与红绿 Diff；Settings 页集中管理默认模型、权限模式、并发与超时；运行结束可一键复制 `omp --resume <session_id>` 交接外部终端或 Tern。
+
 ## MCP Tools 速查表
 
 桥接器向模型暴露 6 个 MCP 工具。侧边栏另外使用 `_meta.ui.visibility: ["app"]` 标记的 App-only 工具，这些工具对 AI 模型隐藏。
 
 | 工具 | 类别 | 关键参数 | 主要能力 |
 | --- | --- | --- | --- |
-| `omp_list_models` | 面向模型 | `include_quota?` | 列出已认证及自定义 `omp` 模型、`config.yml` roles 与桥接默认值；可选附带实时 OpenCode Go 额度摘要。 |
+| `omp_list_models` | 面向模型 | `include_quota?` | 列出已认证及自定义 `omp` 模型、`config.yml` roles 与桥接默认值；可选附带通过 `omp usage --json --redact` 获取的实时多 Provider 订阅额度摘要。 |
 | `omp_run` | 面向模型 | `task`、`cwd`、`model?`、`thinking?`、`permission_mode?`、`session_id?`、`tools?`、`timeout?` | 执行单个同步无头 `omp` 任务；返回最终答案、可续聊的 `session_id`、用量与费用。 |
 | `omp_run_parallel` | 面向模型 | `tasks[]`、默认可选 `cwd`/`model`/`thinking`/`permission_mode` | 在一次 MCP 调用内真正并行运行 2+ 个独立任务（支持逐项覆盖），共享同一并发池。 |
 | `omp_start` | 面向模型 | `task`、`cwd`、`model?`、`thinking?`、`permission_mode?`、`session_id?`、`tools?`、`timeout?` | 启动异步后台任务并立即返回 `job_id`。 |
@@ -163,8 +174,8 @@ npm run setup      # 安装插件到 ~/.gemini/config/plugins/agy-omp-bridge/
 
 - **子代理 / 运行记录：** 实时与历史运行查看器，带流式时间轴、一键停止、追问输入框，以及一键复制 `omp --resume <session_id>`。
 - **新建任务：** 0-AGY-Token 的侧栏快捷发起，可选择模型、权限模式与工作目录。
-- **设置：** 默认模型选择器、思考深度、权限模式、调用方覆盖开关、并发数、超时、Extensions / Skills / Rules 开关、恢复默认。
-- **OpenCode Go 额度：** 5 小时（rolling）、Weekly、Monthly 用量与重置时间，缓存 60 秒。
+- **设置：** 默认模型选择器、思考深度、权限模式、调用方覆盖开关、并发数、超时、Extensions / Skills / Rules 开关、恢复默认；展示环境与渠道发现结果，并附本地 `omp` 账号管理提示。
+- **订阅额度：** 通过 `omp usage --json --redact` 发现所有受支持的订阅 Provider，在设置页分套餐展示全部额度窗口与重置时间，并在顶栏保留跟随默认模型 Provider 的紧凑芯片。纯按量 API 或本地 Ollama 环境会自动隐藏额度 UI。
 - **主题同步：** 本地运行时解析当前 Antigravity 主题种子与可选壁纸（CSP 兼容的 `data:` URI）。
 - **中文 / 英文界面：** 侧边栏内置语言切换。
 
@@ -181,7 +192,7 @@ npm run uninstall-bridge  # 移除已安装的插件目录
 
 ## 致谢与开源声明
 
-- **[agy-dsh-bridge](./THIRD-PARTY-NOTICES.md)**（MIT，Copyright (c) 2026 agy-dsh-bridge contributors）——本项目的侧栏 UI 骨架与 OpenCode Go 额度查询基础实现受其启发并基于其改写。其 MIT 许可全文与原始版权声明已完整保留在 [THIRD-PARTY-NOTICES.md](./THIRD-PARTY-NOTICES.md) 中。
+- **[agy-dsh-bridge](./THIRD-PARTY-NOTICES.md)**（MIT，Copyright (c) 2026 agy-dsh-bridge contributors）——本项目的侧栏 MCP App UI 骨架（`ui-src/*`）受其启发并基于其改写。额度跟踪现已完全改由原生 `omp usage --json --redact` 实现，不再源自 `agy-dsh-bridge`。其 MIT 许可全文与原始版权声明已完整保留在 [THIRD-PARTY-NOTICES.md](./THIRD-PARTY-NOTICES.md) 中。
 - **oh-my-pi（`omp`）**——执行实际模型推理的本地无头 coding agent。本仓库仅通过外部 CLI 调用 `omp`，不打包其源码。
 - **Tern**（[github.com/stencil-hq/tern](https://github.com/stencil-hq/tern)，MIT）——时间轴与行内 Diff 视觉美学以及外部终端接管命名的灵感来源。本项目为独立非官方项目，与 Tern 无隶属、赞助或背书关系；本仓库不包含 Tern 的任何源码或素材。
 - **MCP Apps SDK 与打包的前端依赖**——`@modelcontextprotocol/ext-apps`、`zod` 及其传递依赖被打包进 `ui/panel.html`，其许可与声明记录在 [THIRD-PARTY-NOTICES.md](./THIRD-PARTY-NOTICES.md) 中。
