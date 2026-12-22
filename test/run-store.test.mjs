@@ -1,0 +1,300 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { RunStore } from '../lib/run-store.mjs';
+
+async function withTempRunStore(fn) {
+  const dir = mkdtempSync(path.join(tmpdir(), 'agy-omp-test-'));
+  const previous = process.env.OMP_BRIDGE_RUNS_DIR;
+  delete process.env.OMP_BRIDGE_RUNS_DIR;
+  try {
+    return await fn(dir);
+  } finally {
+    if (previous === undefined) delete process.env.OMP_BRIDGE_RUNS_DIR;
+    else process.env.OMP_BRIDGE_RUNS_DIR = previous;
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test('RunStore: create 与 beginTurn 重置并追加 user 事件', async () => {
+  await withTempRunStore(async (dir) => {
+    const store = new RunStore(dir);
+    const created = store.create({
+      id: 'run-1',
+      source: 'omp_run',
+      task: 'first task',
+      cwd: '/tmp/work',
+      model: 'prov/a',
+      thinking: 'high',
+      permissionMode: 'workspace-write',
+    });
+
+    assert.equal(created.id, 'run-1');
+    assert.equal(created.status, 'queued');
+    assert.equal(created.turnCount, 1);
+    assert.equal(created.model, 'prov/a');
+
+    let detail = store.getDetail('run-1');
+    assert.equal(detail.mode, 'full');
+    assert.equal(detail.rev, 1);
+    assert.equal(detail.events.length, 1);
+    assert.equal(detail.events[0].kind, 'user');
+    assert.equal(detail.events[0].text, 'first task');
+    assert.equal(detail.events[0].rev, 1);
+
+    store.update('run-1', {
+      status: 'running',
+      startedAt: 100,
+      endedAt: 200,
+      error: 'boom',
+      ttftMs: 5,
+      tokPerSec: 2,
+      diffAdded: 3,
+      diffRemoved: 4,
+      fallback: true,
+    });
+
+    const updated = store.beginTurn('run-1', {
+      task: 'second task',
+      status: 'queued',
+      model: 'prov/b',
+      thinking: 'low',
+      permissionMode: 'read-only',
+    });
+
+    assert.equal(updated.turnCount, 2);
+    assert.equal(updated.status, 'queued');
+    assert.equal(updated.startedAt, null);
+    assert.equal(updated.endedAt, null);
+    assert.equal(updated.error, null);
+    assert.equal(updated.ttftMs, null);
+    assert.equal(updated.tokPerSec, null);
+    assert.equal(updated.diffAdded, 0);
+    assert.equal(updated.diffRemoved, 0);
+    assert.equal(updated.fallback, false);
+    assert.equal(updated.model, 'prov/b');
+    assert.equal(updated.requestedModel, 'prov/b');
+    assert.equal(updated.thinking, 'low');
+    assert.equal(updated.permissionMode, 'read-only');
+
+    detail = store.getDetail('run-1');
+    assert.equal(detail.mode, 'full');
+    assert.equal(detail.rev, 3);
+    assert.equal(detail.events.length, 2);
+    assert.equal(detail.events[0].kind, 'user');
+    assert.equal(detail.events[0].text, 'first task');
+    assert.equal(detail.events[1].kind, 'user');
+    assert.equal(detail.events[1].text, 'second task');
+    assert.equal(detail.events[1].rev, 3);
+    assert.equal(detail.run.turnCount, 2);
+    assert.equal(existsSync(path.join(store.dir, 'run-1.json')), true);
+  });
+});
+
+test('RunStore: update persist:false 不写 index.json', async () => {
+  await withTempRunStore(async (dir) => {
+    const store = new RunStore(dir);
+    store.create({ id: 'persist-1', task: 'persist check', status: 'running' });
+
+    const before = readFileSync(store.indexPath, 'utf8');
+    const updated = store.update(
+      'persist-1',
+      { status: 'completed', answer: '', error: 'oops' },
+      { persist: false },
+    );
+
+    assert.equal(updated.status, 'completed');
+    assert.equal(updated.answer, '');
+    assert.equal(updated.error, 'oops');
+    assert.equal(readFileSync(store.indexPath, 'utf8'), before);
+    assert.equal(store.getDetail('persist-1').run.status, 'completed');
+
+    store.update('persist-1', { status: 'completed', answer: 'done' });
+    assert.notEqual(readFileSync(store.indexPath, 'utf8'), before);
+  });
+});
+
+test('RunStore: getDetail 增量 full/unchanged/delta 与裁剪回退', async () => {
+  await withTempRunStore(async (dir) => {
+    const store = new RunStore(dir);
+    store.create({ id: 'inc', task: 'stream test', status: 'running' });
+
+    const full = store.getDetail('inc');
+    assert.equal(full.mode, 'full');
+    assert.equal(full.rev, 1);
+    assert.deepEqual(store.getDetail('inc', { sinceRev: full.rev }), {
+      mode: 'unchanged',
+      rev: 1,
+      unchanged: true,
+      runId: 'inc',
+    });
+
+    store.appendEvent('inc', { kind: 'thinking_start', contentIndex: 0, startedAt: 1000 });
+    const revStart = store.getDetail('inc').rev;
+    assert.equal(revStart, 2);
+
+    let delta = store.getDetail('inc', { sinceRev: 1 });
+    assert.equal(delta.mode, 'delta');
+    assert.equal(delta.rev, 2);
+    assert.equal(delta.events.length, 1);
+    assert.equal(delta.events[0].kind, 'thinking');
+    assert.equal(delta.events[0].text, '');
+    assert.equal(delta.events[0].done, false);
+    assert.equal(delta.events[0].startedAt, 1000);
+    assert.equal(delta.events[0].contentIndex, 0);
+
+    store.appendEvent('inc', { kind: 'thinking', contentIndex: 0, text: 'Hel' });
+    store.appendEvent('inc', { kind: 'thinking', contentIndex: 0, text: 'lo' });
+    const revAfterDeltas = store.getDetail('inc').rev;
+    assert.equal(revAfterDeltas, 4);
+
+    delta = store.getDetail('inc', { sinceRev: revStart });
+    assert.equal(delta.mode, 'delta');
+    assert.equal(delta.events.length, 1);
+    assert.equal(delta.events[0].text, 'Hello');
+    assert.equal(delta.events[0].rev, revAfterDeltas);
+    assert.equal(store.getDetail('inc', { sinceRev: revAfterDeltas }).mode, 'unchanged');
+
+    store.appendEvent('inc', {
+      kind: 'tool',
+      callId: 'c1',
+      title: 'edit',
+      text: 'a.txt',
+      toolKind: 'edit',
+      filePath: 'a.txt',
+      status: 'running',
+      startedAt: 2000,
+    });
+    const revToolStart = store.getDetail('inc').rev;
+
+    delta = store.getDetail('inc', { sinceRev: revAfterDeltas });
+    assert.equal(delta.mode, 'delta');
+    assert.equal(delta.events.length, 1);
+    assert.equal(delta.events[0].kind, 'tool');
+    assert.equal(delta.events[0].status, 'running');
+    assert.equal(delta.events[0].callId, 'c1');
+    assert.equal(delta.events[0].startedAt, 2000);
+
+    store.appendEvent('inc', {
+      kind: 'tool_result',
+      callId: 'c1',
+      title: 'edit',
+      text: 'ok result',
+      diff: '@@ -1 +1 @@\n-a\n+b',
+      added: 1,
+      removed: 1,
+      toolKind: 'edit',
+      filePath: 'a.txt',
+      firstLine: 7,
+      durationMs: 88,
+    });
+    const revAfterResult = store.getDetail('inc').rev;
+
+    delta = store.getDetail('inc', { sinceRev: revToolStart });
+    assert.equal(delta.mode, 'delta');
+    assert.equal(delta.events.length, 1);
+    const tool = delta.events[0];
+    assert.equal(tool.kind, 'tool');
+    assert.equal(tool.callId, 'c1');
+    assert.equal(tool.title, 'edit');
+    assert.equal(tool.status, 'done');
+    assert.equal(tool.isError, false);
+    assert.equal(tool.result, 'ok result');
+    assert.equal(tool.diff, '@@ -1 +1 @@\n-a\n+b');
+    assert.equal(tool.added, 1);
+    assert.equal(tool.removed, 1);
+    assert.equal(tool.filePath, 'a.txt');
+    assert.equal(tool.firstLine, 7);
+    assert.equal(tool.durationMs, 88);
+    assert.equal(tool.rev, revAfterResult);
+    assert.equal(store.getDetail('inc').events.filter((e) => e.kind === 'tool').length, 1);
+
+    // 重复 tool_result 幂等：不覆盖既有结果和计数
+    store.appendEvent('inc', {
+      kind: 'tool_result',
+      callId: 'c1',
+      title: 'edit',
+      text: 'SHOULD NOT OVERWRITE',
+      added: 99,
+      removed: 99,
+      durationMs: 999,
+    });
+    const toolAfterDup = store.getDetail('inc').events.find((e) => e.kind === 'tool');
+    assert.equal(toolAfterDup.result, 'ok result');
+    assert.equal(toolAfterDup.added, 1);
+    assert.equal(toolAfterDup.removed, 1);
+    assert.equal(toolAfterDup.durationMs, 88);
+
+    // 超过 400 条事件后裁剪，prunedAtRev 使旧 sinceRev 自动回退 full
+    for (let i = 0; i < 410; i += 1) {
+      store.appendEvent('inc', { kind: 'info', text: `bulk ${i}` });
+    }
+    const pruned = store.getDetail('inc', { sinceRev: 1 });
+    assert.equal(pruned.mode, 'full');
+    assert.equal(pruned.events.length, 400);
+    assert.equal(pruned.totalEvents, 400);
+    assert.equal(pruned.rev > 1, true);
+    assert.equal(store.getDetail('inc', { sinceRev: pruned.rev }).mode, 'unchanged');
+  });
+});
+
+test('RunStore: 缺失 rev 的历史事件文件兼容加载为 rev=1', async () => {
+  await withTempRunStore(async (dir) => {
+    const store = new RunStore(dir);
+    store.create({ id: 'legacy', task: 'legacy task', status: 'completed' });
+    store.flushEvents('legacy');
+
+    const eventPath = path.join(store.dir, 'legacy.json');
+    writeFileSync(
+      eventPath,
+      JSON.stringify([
+        { id: 'old-1', ts: 111, kind: 'user', title: '', text: 'legacy task' },
+        { id: 'old-2', ts: 222, kind: 'info', title: '', text: 'no rev here' },
+      ]),
+      'utf8',
+    );
+
+    const reloaded = new RunStore(dir);
+    const detail = reloaded.getDetail('legacy');
+    assert.equal(detail.mode, 'full');
+    assert.equal(detail.rev, 1);
+    assert.equal(detail.events.length, 2);
+    assert.equal(detail.events.every((ev) => ev.rev === 1), true);
+
+    assert.equal(reloaded.getDetail('legacy', { sinceRev: detail.rev }).mode, 'unchanged');
+    const sinceZero = reloaded.getDetail('legacy', { sinceRev: 0 });
+    assert.equal(sinceZero.mode, 'full');
+    assert.equal(sinceZero.events.length, 2);
+  });
+});
+
+test('RunStore: clearFinished 清理已完成/失败任务并保留运行中/排队任务', async () => {
+  await withTempRunStore(async (dir) => {
+    const store = new RunStore(dir);
+    store.create({ id: 'run-old', task: 'old', status: 'completed' });
+    store.create({ id: 'run-err', task: 'err', status: 'error' });
+    store.create({ id: 'run-live', task: 'live', status: 'running' });
+    store.create({ id: 'run-queue', task: 'queue', status: 'queued' });
+    for (const id of ['run-old', 'run-err', 'run-live', 'run-queue']) store.flushEvents(id);
+
+    assert.equal(existsSync(path.join(store.dir, 'run-old.json')), true);
+
+    store.clearFinished();
+
+    assert.equal(store.getDetail('run-old'), null);
+    assert.equal(store.getDetail('run-err'), null);
+    assert.ok(store.getDetail('run-live'));
+    assert.ok(store.getDetail('run-queue'));
+    assert.equal(existsSync(path.join(store.dir, 'run-old.json')), false);
+    assert.equal(existsSync(path.join(store.dir, 'run-err.json')), false);
+    assert.equal(existsSync(path.join(store.dir, 'run-live.json')), true);
+    assert.equal(existsSync(path.join(store.dir, 'run-queue.json')), true);
+    assert.deepEqual(store.list(10).map((r) => r.id).sort(), ['run-live', 'run-queue']);
+
+    const reloaded = new RunStore(dir);
+    assert.deepEqual(reloaded.list(10).map((r) => r.id).sort(), ['run-live', 'run-queue']);
+    assert.equal(reloaded.getDetail('run-live').run.status, 'interrupted');
+  });
+});

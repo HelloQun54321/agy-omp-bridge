@@ -22,6 +22,9 @@ Zero-runtime-dependency MCP bridge and Antigravity sidebar plugin (MCP App) conn
 ```
 agy-omp-bridge/
 ├─ LICENSE                  # MIT License
+├─ .github/
+│  └─ workflows/
+│     └─ ci.yml             # GitHub Actions CI (check + test + build:ui on Linux/Windows)
 ├─ THIRD-PARTY-NOTICES.md   # 第三方组件、灵感来源与许可声明
 ├─ README.md                # 英文主文档
 ├─ README.zh-CN.md          # 简体中文文档
@@ -50,6 +53,7 @@ agy-omp-bridge/
 │  └─ app.ts                # MCP App sidebar UI (@modelcontextprotocol/ext-apps)
 ├─ ui/
 │  └─ panel.html            # Single-file bundled MCP App output
+├─ test/                    # Offline unit tests (node --test test/*.test.mjs)
 └─ scripts/
    └─ build-ui.mjs          # esbuild single-HTML bundler
 ```
@@ -58,6 +62,7 @@ agy-omp-bridge/
 
 ```bash
 npm run check             # Syntax-check all ESM modules
+npm test                  # Run offline unit tests (zero external calls)
 npm run build:ui          # Bundle ui-src/ into ui/panel.html
 npm run selftest          # Run end-to-end MCP + live omp tests (makes real omp calls)
 npm run setup             # Install plugin into ~/.gemini/config/plugins/agy-omp-bridge

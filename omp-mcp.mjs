@@ -374,7 +374,18 @@ function buildToolsList() {
     {
       name: 'omp_ui_run_detail',
       description: 'Get full detail and streaming event timeline for a run.',
-      inputSchema: { type: 'object', properties: { run_id: { type: 'string' } }, required: ['run_id'] },
+      inputSchema: {
+        type: 'object',
+        properties: {
+          run_id: { type: 'string' },
+          since_rev: {
+            type: 'integer',
+            minimum: 0,
+            description: 'Optional last seen revision for incremental delta polling.',
+          },
+        },
+        required: ['run_id'],
+      },
       _meta: { ui: { visibility: ['app'] } },
     },
     {
@@ -1043,9 +1054,16 @@ async function handleCall(params, requestId) {
         };
       }
       case 'omp_ui_run_detail': {
-        const detail = runStore.getDetail(String(args?.run_id || ''));
+        const sinceRev = typeof args?.since_rev === 'number' ? args.since_rev : null;
+        const detail = runStore.getDetail(args.run_id, { sinceRev });
         if (!detail) return { isError: true, content: [{ type: 'text', text: 'Run not found' }] };
-        return { content: [{ type: 'text', text: detail.run.status }], structuredContent: detail };
+        const summary =
+          detail.mode === 'unchanged'
+            ? `unchanged rev=${detail.rev}`
+            : detail.mode === 'delta'
+              ? `delta rev=${detail.rev} events=${detail.events.length}/${detail.totalEvents}`
+              : `${detail.run.status} rev=${detail.rev}`;
+        return { content: [{ type: 'text', text: summary }], structuredContent: detail };
       }
       case 'omp_ui_run_stop': {
         return handleCancel({ job_id: args?.run_id });

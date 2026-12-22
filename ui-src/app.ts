@@ -347,6 +347,19 @@ let resetBtnTimer: number | null = null;
 let liveTimer: number | null = null;
 let themeFetchSeq = 0;
 
+// Incremental detail event cache (since_rev delta merging)
+let detailEventsCache: RawEvent[] = [];
+const detailEventsIndex = new Map<string, number>();
+let detailLastRev: number | null = null;
+let detailCacheRunId: string | null = null;
+
+function resetDetailCache() {
+  detailEventsCache = [];
+  detailEventsIndex.clear();
+  detailLastRev = null;
+  detailCacheRunId = null;
+}
+
 // Incremental detail rendering state
 let lastDetailRunId: string | null = null;
 let lastDetailSig = '';
@@ -2859,6 +2872,7 @@ function syncLiveTimer() {
 }
 
 function showListView() {
+  resetDetailCache();
   selectedRunId = null;
   currentDetailRun = null;
   lastDetailRunId = null;
@@ -2881,6 +2895,7 @@ function showListView() {
 }
 
 async function openDetail(runId: string) {
+  resetDetailCache();
   selectedRunId = runId;
   detailPollTick = 0;
   $('detail-messages').textContent = '';
@@ -2901,14 +2916,67 @@ async function openDetail(runId: string) {
   scheduleNextPoll();
 }
 
-async function refreshDetail() {
+async function refreshDetail(forceFull = false) {
   const targetId = selectedRunId;
   if (!targetId) return;
   try {
-    const detail = await callTool<{ run: any; events: RawEvent[] }>('omp_ui_run_detail', { run_id: targetId });
+    const args: Record<string, unknown> = { run_id: targetId };
+    if (!forceFull && detailCacheRunId === targetId && detailLastRev !== null) {
+      args.since_rev = detailLastRev;
+    }
+    const detail = await callTool<{
+      mode?: 'unchanged' | 'delta' | 'full';
+      rev?: number;
+      unchanged?: boolean;
+      runId?: string;
+      run?: typeof currentDetailRun;
+      events?: RawEvent[];
+      totalEvents?: number;
+    }>('omp_ui_run_detail', args);
     // Guard against stale async responses after the user switched to another run or went back
-    if (!detail?.run || selectedRunId !== targetId || detail.run.id !== targetId) return;
+    if (selectedRunId !== targetId) return;
+    if (!detail) return;
+
+    // Unchanged: just sync revision and skip all DOM work.
+    if (detail.mode === 'unchanged' || detail.unchanged === true) {
+      if (typeof detail.rev === 'number') detailLastRev = detail.rev;
+      return;
+    }
+
+    if (!detail.run || detail.run.id !== targetId) return;
     const r = detail.run;
+
+    if (detail.mode === 'delta' && detailCacheRunId === targetId) {
+      const incoming = Array.isArray(detail.events) ? detail.events : [];
+      for (const ev of incoming) {
+        if (!ev || !ev.id) {
+          // Cannot merge safely without stable event ids; fall back to a full fetch.
+          return refreshDetail(true);
+        }
+        const idx = detailEventsIndex.get(ev.id);
+        if (idx !== undefined) {
+          detailEventsCache[idx] = ev;
+        } else {
+          detailEventsIndex.set(ev.id, detailEventsCache.length);
+          detailEventsCache.push(ev);
+        }
+      }
+      if (typeof detail.totalEvents === 'number' && detailEventsCache.length !== detail.totalEvents) {
+        return refreshDetail(true);
+      }
+      detailLastRev = typeof detail.rev === 'number' ? detail.rev : null;
+    } else {
+      // Full response (or legacy response without mode/rev).
+      detailEventsCache = Array.isArray(detail.events) ? detail.events.slice() : [];
+      detailEventsIndex.clear();
+      for (let i = 0; i < detailEventsCache.length; i++) {
+        const ev = detailEventsCache[i];
+        if (ev && ev.id) detailEventsIndex.set(ev.id, i);
+      }
+      detailCacheRunId = targetId;
+      detailLastRev = typeof detail.rev === 'number' ? detail.rev : null;
+    }
+
     currentDetailRun = r;
     const isLive = r.status === 'running' || r.status === 'queued';
 
@@ -2938,7 +3006,7 @@ async function refreshDetail() {
     }
 
     renderDetailMetaLine(r);
-    renderDetailIncremental(r, detail.events || []);
+    renderDetailIncremental(r, detailEventsCache);
     syncLiveTimer();
   } catch (err: any) {
     showInlineError(err?.message || String(err));
@@ -3127,7 +3195,7 @@ $('detail-back-btn').onclick = () => {
   if (snapshot) renderRunsList(snapshot.runs);
 };
 
-$('detail-refresh-btn').onclick = () => void refreshDetail();
+$('detail-refresh-btn').onclick = () => void refreshDetail(true);
 
 $('detail-stop-btn').onclick = async () => {
   const runId = selectedRunId;

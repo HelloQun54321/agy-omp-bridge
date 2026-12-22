@@ -14,6 +14,7 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/HelloQun54321/agy-omp-bridge/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/HelloQun54321/agy-omp-bridge/ci.yml?branch=main&amp;style=flat-square&amp;label=CI" /></a>
   <a href="./LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/License-MIT-F59E0B?style=flat-square" /></a>
   <img alt="Node.js 22.5+" src="https://img.shields.io/badge/Node.js-22.5%2B-3C873A?style=flat-square&amp;logo=node.js&amp;logoColor=white" />
   <img alt="Zero Runtime Deps" src="https://img.shields.io/badge/Runtime%20Deps-0-10B981?style=flat-square" />
@@ -193,6 +194,7 @@ flowchart LR
 
 ```bash
 npm run check             # 语法检查全部 ESM 模块
+npm test                  # 离线单元测试（零外部调用）
 npm run build:ui          # 修改 ui-src/ 后重新打包单文件 ui/panel.html
 npm run selftest          # 端到端真实 MCP + omp 验证（会发起真实模型调用）
 npm run uninstall-bridge  # 卸载已安装插件
