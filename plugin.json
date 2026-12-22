@@ -2,14 +2,14 @@
   "name": "agy-omp-bridge",
   "displayName": "OMP Bridge",
   "version": "0.1.0",
-  "description": "Bridge oh-my-pi (omp) headless workers and configured model providers into Antigravity with shared concurrency control, multi-provider subscription quota tracking, and a sidebar panel.",
+  "description": "Bridge oh-my-pi (omp) headless workers and any authenticated omp model providers into Antigravity with shared concurrency control, multi-provider subscription quota tracking, and a sidebar panel.",
   "license": "MIT",
   "author": "HelloQun54321",
   "repository": "https://github.com/HelloQun54321/agy-omp-bridge",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
     "Use omp_list_models to inspect available omp models and defaults",
-    "Use omp_run with model=opencode-go/muse-ember-1.1 and permission_mode=read-only to review this repository",
-    "Use omp_run_parallel to cross-check a design with opencode-go/deepseek-v4.1-flash and opencode-go/muse-ember-1.1"
+    "Use omp_run with model=provider/model-id and permission_mode=read-only to review this repository",
+    "Use omp_run_parallel to cross-check a design with two different omp models (e.g. provider/model-a and provider/model-b)"
   ]
 }

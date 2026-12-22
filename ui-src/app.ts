@@ -541,13 +541,37 @@ function quotaProviderList(quota: QuotaPayload | undefined): QuotaProvider[] {
   return [];
 }
 
+const QUOTA_PROVIDER_ALIASES: Record<string, string> = {
+  anthropic: 'anthropic',
+  claude: 'anthropic',
+  'claude-code': 'anthropic',
+  google: 'google',
+  gemini: 'google',
+  'google-gemini-cli': 'google',
+  'google-ai-ultra': 'google',
+  codex: 'openai-codex',
+  'openai-codex': 'openai-codex',
+  copilot: 'github-copilot',
+  'github-copilot': 'github-copilot',
+};
+
+function normalizeQuotaProviderName(value: string | null | undefined): string {
+  const raw = String(value || '').trim().toLowerCase();
+  const key = raw.replace(/[\s_]+/g, '-');
+  return QUOTA_PROVIDER_ALIASES[key] || QUOTA_PROVIDER_ALIASES[raw] || key;
+}
+
 function pickQuotaProvider(providers: QuotaProvider[], defaultModel?: string | null): QuotaProvider | null {
   if (!providers.length) return null;
   const model = String(defaultModel || '').trim();
   const sep = model.search(/[/:]/);
-  const prefix = sep > 0 ? model.slice(0, sep).trim().toLowerCase() : '';
-  if (prefix) {
-    const hit = providers.find((p) => String(p.provider || '').trim().toLowerCase() === prefix);
+  const target = normalizeQuotaProviderName(sep > 0 ? model.slice(0, sep) : model);
+  if (target) {
+    const hit = providers.find(
+      (p) =>
+        normalizeQuotaProviderName(p.provider) === target ||
+        normalizeQuotaProviderName(p.title) === target
+    );
     if (hit) return hit;
   }
   return providers[0];

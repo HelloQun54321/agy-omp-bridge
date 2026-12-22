@@ -32,10 +32,10 @@ const APP_URI = 'ui://omp-bridge/panel.html';
 const APP_MIME = 'text/html;profile=mcp-app';
 
 const SERVER_INSTRUCTIONS = [
-  'agy-omp-bridge connects Antigravity to local oh-my-pi (omp) headless workers and its configured model providers (including OpenCode Go DeepSeek V4.1 Flash and Muse Ember 1.1).',
-  'Only invoke omp_run, omp_run_parallel, omp_start, omp_wait, omp_cancel, or omp_list_models when the user asks to offload/delegate work to omp, OpenCode Go, DeepSeek, or Muse Ember, or to cross-check with omp.',
+  'agy-omp-bridge connects Antigravity to local oh-my-pi (omp) headless workers and its configured model providers.',
+  'Only invoke omp_run, omp_run_parallel, omp_start, omp_wait, omp_cancel, or omp_list_models when the user asks to offload/delegate work to omp or cross-check with omp.',
   'Use omp_list_models to inspect authenticated omp models and configured roles.',
-  'Use omp_run for a single synchronous task; use omp_run_parallel to run 2+ independent tasks truly in parallel within one MCP call (you can mix models such as opencode-go/deepseek-v4.1-flash and opencode-go/muse-ember-1.1); or use omp_start + omp_wait / omp_cancel for asynchronous background jobs.',
+  'Use omp_run for a single synchronous task; use omp_run_parallel to run 2+ independent tasks truly in parallel within one MCP call (you can mix any authenticated omp models, e.g. "provider/model-id"); or use omp_start + omp_wait / omp_cancel for asynchronous background jobs.',
   'All workers share a single global concurrency pool (default 16, user-configurable with no hard upper cap; excess tasks queue automatically).',
   'By default, OMP Bridge strictly enforces the user settings (model, thinking, permission_mode) and ignores caller overrides unless the user enables "Caller overrides" in Settings; omit model/thinking/permission_mode unless explicitly requested.',
   'Always pass cwd=<active workspace path> when working in a project. Pass session_id (from an earlier omp_run) with the same cwd to continue a session; returned session_id values can also be resumed interactively in Tern via `omp --resume <session_id>`.',
@@ -195,7 +195,7 @@ function buildToolsList() {
           cwd: { type: 'string', description: 'Absolute working directory for omp (pass active workspace path).' },
           model: {
             type: 'string',
-            description: 'Optional model ID (e.g. "opencode-go/deepseek-v4.1-flash", "opencode-go/muse-ember-1.1"). Omit to use bridge/omp default.',
+            description: 'Optional model ID (e.g. "provider/model-id"). Omit to use bridge/omp default.',
           },
           thinking: {
             type: 'string',
@@ -228,7 +228,7 @@ function buildToolsList() {
     {
       name: 'omp_run_parallel',
       description:
-        'Run 2 or more independent headless omp tasks truly in parallel within a single MCP call, sharing the OpenCode Go concurrency pool.',
+        'Run 2 or more independent headless omp tasks truly in parallel within a single MCP call, sharing the global omp concurrency pool.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -681,10 +681,18 @@ function pruneFinishedBackgroundJobs() {
 
 // ---------- Tool Handlers ----------
 
+function providerFromModelSpec(modelSpec) {
+  const { model } = stripThinkingSuffix(modelSpec || '');
+  if (!model || !model.includes('/')) return null;
+  const provider = model.slice(0, model.indexOf('/')).trim();
+  return provider || null;
+}
+
 async function handleListModels(args) {
   const catalog = loadOmpCatalog();
   const { effective } = resolveEffectiveSettings();
   const bin = getOmpBinInfo();
+  const effectiveDefaultModel = effective.defaultModel || catalog.defaultRoleModel || null;
 
   const lines = [];
   lines.push(`omp binary: ${bin.ok ? `${bin.binPath} (v${bin.version || '?'})` : `NOT FOUND (${bin.error})`}`);
@@ -709,7 +717,8 @@ async function handleListModels(args) {
   let quota = null;
   if (args?.include_quota) {
     quota = await getOmpUsageQuota();
-    const qLine = formatQuotaSummaryLine(quota);
+    const activeProvider = providerFromModelSpec(effectiveDefaultModel);
+    const qLine = formatQuotaSummaryLine(quota, activeProvider);
     if (qLine) lines.push(`\n${qLine}`);
   }
 
