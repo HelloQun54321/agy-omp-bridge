@@ -86,6 +86,7 @@ omp login          # 登录订阅/OAuth 账号（Claude、Codex、Copilot、Open
 | `full` | 完整继承 `omp` 默认工具集与本机已配置的 MCP。 |
 
 - **允许调用方覆盖** *（默认关闭）* — 关闭时严格锁定你的侧边栏设置，防止模型擅自切换模型或提权；开启后允许调用方按需传参覆盖。
+- **自动生成对话标题** — 由轻量模型为每次运行生成简洁标题，可自动跟随轻量角色或指定标题生成模型。
 - **并发数、超时及 Extensions / Skills / Rules 开关** — 持久化至 `~/.omp/agent/agy-omp-bridge.json`。
 
 ### 3. 在对话中委派，或在侧边栏 0-Token 直发
@@ -189,6 +190,8 @@ flowchart LR
 | `OMP_BRIDGE_SKILLS` | `true` | 是否启用 `omp` skills（`false` 时附带 `--no-skills`）。 |
 | `OMP_BRIDGE_RULES` | `true` | 是否启用 `omp` rules（`false` 时附带 `--no-rules`）。 |
 | `OMP_BRIDGE_ALLOW_CALLER_OVERRIDE` | `false` | 是否允许 MCP 调用方覆盖侧边栏保存的模型/权限设置。 |
+| `OMP_BRIDGE_AUTO_TITLE` | `true` | 是否自动生成简洁对话标题。 |
+| `OMP_BRIDGE_TITLE_MODEL` | 未设置（跟随轻量角色） | 生成对话标题所用的模型。 |
 
 </details>
 

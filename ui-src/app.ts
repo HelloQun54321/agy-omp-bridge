@@ -35,11 +35,36 @@ interface ModelItem {
   contextWindow: number | null;
 }
 
+interface RunRecord {
+  id: string;
+  task: string;
+  title?: string | null;
+  status?: string;
+  model?: string | null;
+  requestedModel?: string | null;
+  fallback?: boolean;
+  cwd?: string | null;
+  error?: string | null;
+  answer?: string | null;
+  source?: string;
+  durationMs?: number | null;
+  updatedAt?: number;
+  createdAt?: number;
+  [key: string]: unknown;
+}
+
+interface Settings {
+  autoTitle?: boolean;
+  titleModel?: string;
+  [key: string]: unknown;
+}
+
 interface Snapshot {
   version: string;
   binary: { ok: boolean; binPath: string | null; version: string | null; error: string | null };
   ompAgentDir: string;
   settingsPath: string;
+  settings?: Settings;
   effective: {
     defaultModel: string | null;
     defaultThinking: string;
@@ -52,12 +77,14 @@ interface Snapshot {
     enableSkills: boolean;
     enableRules: boolean;
     allowCallerOverride: boolean;
+    autoTitle?: boolean;
+    titleModel?: string;
   };
   roles: Record<string, string>;
   providers: Array<{ id: string; authenticated: boolean; models: ModelItem[] }>;
   quota: QuotaPayload;
   pool: { active: number; max: number; queued: number };
-  runs: Array<any>;
+  runs: RunRecord[];
 }
 
 interface ThemeInfo {
@@ -206,6 +233,10 @@ const I18N = {
     fallbackTitle: (req: string, actual: string) => `请求: ${req} → 实际: ${actual}`,
     lblDefaultModel: '默认模型',
     autoModel: '自动（config.yml）',
+    autoTitleLabel: '自动生成对话标题',
+    autoTitleHint: '由轻量模型为每次运行生成简洁标题，悬停列表可查看原始任务',
+    titleModelLabel: '标题生成模型',
+    titleModelAuto: '自动（轻量模型）',
     lblThinking: '思考深度',
     lblPerm: '权限模式',
     permLabels: { 'read-only': '只读', 'workspace-write': '工作区读写', full: '完全继承' } as Record<string, string>,
@@ -288,6 +319,10 @@ const I18N = {
     fallbackTitle: (req: string, actual: string) => `Requested: ${req} → Actual: ${actual}`,
     lblDefaultModel: 'Model',
     autoModel: 'Auto (config.yml)',
+    autoTitleLabel: 'Auto-generate titles',
+    autoTitleHint: 'Generate a concise title with a lightweight model; hover to see the full task',
+    titleModelLabel: 'Title model',
+    titleModelAuto: 'Auto (lightweight role)',
     lblThinking: 'Thinking',
     lblPerm: 'Permission',
     permLabels: { 'read-only': 'Read-only', 'workspace-write': 'Write', full: 'Full' } as Record<string, string>,
@@ -1020,6 +1055,9 @@ function applyLabels() {
   $('lbl-default-thinking').textContent = L.lblThinking;
   $('legend-perm').textContent = L.lblPerm;
   $('lbl-allow-caller-override').textContent = L.lblAllowOverride;
+  $('lbl-auto-title').textContent = L.autoTitleLabel;
+  $('hint-auto-title').textContent = L.autoTitleHint;
+  $('lbl-title-model').textContent = L.titleModelLabel;
   $('lbl-max-concurrent').textContent = L.lblConcurrent;
   $('lbl-default-timeout').textContent = L.lblTimeout;
   $('lbl-idle-timeout').textContent = L.lblIdle;
@@ -1043,6 +1081,7 @@ function applyLabels() {
     renderEnvironment(snapshot);
     renderRunsList(snapshot.runs);
   }
+  populateTitleModelOptions(snapshot);
   if (currentDetailRun) {
     renderDetailMetaLine(currentDetailRun);
     updateLiveTimers();
@@ -1259,6 +1298,42 @@ function populateNewRunModels(snap: Snapshot) {
   sel.value = prev || snap.effective.defaultModel || '';
 }
 
+function resolveTitleSettings(snap: Snapshot | null): { autoTitle: boolean; titleModel: string } {
+  const settings: Settings = snap?.settings || {};
+  const effective = snap?.effective;
+  const rawAuto = settings.autoTitle !== undefined ? settings.autoTitle : effective?.autoTitle;
+  const rawModel = settings.titleModel !== undefined ? settings.titleModel : effective?.titleModel;
+  return {
+    autoTitle: rawAuto !== false,
+    titleModel: typeof rawModel === 'string' ? rawModel : '',
+  };
+}
+
+function populateTitleModelOptions(snap: Snapshot | null, preferred?: string) {
+  const sel = $<HTMLSelectElement>('set-title-model');
+  const current = preferred !== undefined ? preferred : sel.value;
+  const opts: string[] = [`<option value="">${esc(t().titleModelAuto)}</option>`];
+  const seen = new Set<string>();
+  if (snap) {
+    for (const prov of snap.providers || []) {
+      const models = (prov.models || []).filter((m) => !/embedding/i.test(m.id));
+      if (!models.length) continue;
+      opts.push(`<optgroup label="${esc(prov.id)}">`);
+      for (const m of models) {
+        if (seen.has(m.fullId)) continue;
+        seen.add(m.fullId);
+        opts.push(`<option value="${esc(m.fullId)}">${esc(m.fullId)}</option>`);
+      }
+      opts.push('</optgroup>');
+    }
+  }
+  if (current && !seen.has(current)) {
+    opts.push(`<option value="${esc(current)}">${esc(current)}</option>`);
+  }
+  sel.innerHTML = opts.join('');
+  sel.value = current;
+}
+
 function renderEnvironment(snap: Snapshot) {
   const L = t();
   const pill = $('health-summary-pill');
@@ -1315,6 +1390,7 @@ function renderRunsList(runs: any[]) {
   const finished = runs.filter((r) => r.status !== 'running' && r.status !== 'queued');
 
   const renderRow = (r: any) => {
+    const displayTitle = (typeof r.title === 'string' && r.title.trim()) || r.task;
     const preview = r.error ? r.error : (r.answer || '').replace(/\s+/g, ' ').trim();
     const cwdShort = r.cwd ? r.cwd.split(/[\\/]/).filter(Boolean).slice(-2).join('/') : '';
     const durText = fmtDur(r.durationMs);
@@ -1324,7 +1400,7 @@ function renderRunsList(runs: any[]) {
         <div class="agent-row-top">
           <div class="agent-row-title-wrap">
             <span class="status-dot ${statusClass(r.status)}"></span>
-            <span class="agent-row-title">${esc(r.task)}</span>
+            <span class="agent-row-title" title="${esc(r.task)}">${esc(displayTitle)}</span>
           </div>
           <div class="agent-row-right">
             <span class="agent-row-time">${esc(fmtRelTime(r.updatedAt || r.createdAt))}</span>
@@ -3058,7 +3134,9 @@ async function refreshDetail(forceFull = false) {
 
     $('detail-status-dot').className = `status-dot ${statusClass(r.status)}`;
     document.querySelector('.detail-header')?.classList.toggle('is-live', isLive);
-    $('detail-title').textContent = r.task;
+    const displayTitle = (typeof r.title === 'string' && r.title.trim()) || r.task;
+    $('detail-title').textContent = displayTitle;
+    $('detail-title').title = r.task || '';
     const detailModelHtml = modelWithFallbackHtml(r);
     const detailDurText = isLive ? '' : fmtDur(r.durationMs);
     $('detail-meta').innerHTML = [detailModelHtml, detailDurText ? esc(detailDurText) : '']
@@ -3109,6 +3187,13 @@ function hydrateSettingsForm(snap: Snapshot) {
   $<HTMLInputElement>('enable-extensions').checked = Boolean(snap.effective.enableExtensions);
   $<HTMLInputElement>('enable-skills').checked = Boolean(snap.effective.enableSkills);
   $<HTMLInputElement>('enable-rules').checked = Boolean(snap.effective.enableRules);
+  const titleSettings = resolveTitleSettings(snap);
+  const autoTitleInput = $<HTMLInputElement>('set-auto-title');
+  autoTitleInput.checked = titleSettings.autoTitle !== false;
+  populateTitleModelOptions(snap, titleSettings.titleModel || '');
+  const titleModelSelect = $<HTMLSelectElement>('set-title-model');
+  titleModelSelect.value = titleSettings.titleModel || '';
+  titleModelSelect.disabled = !autoTitleInput.checked;
   $<HTMLSelectElement>('new-run-perm').value = selectedPermValue;
 }
 
@@ -3419,6 +3504,11 @@ $('model-search').addEventListener('input', () => {
   renderModelPickerList();
 });
 
+$('set-auto-title').addEventListener('change', () => {
+  const enabled = $<HTMLInputElement>('set-auto-title').checked;
+  $<HTMLSelectElement>('set-title-model').disabled = !enabled;
+});
+
 $('settings-form').addEventListener('submit', async (e) => {
   e.preventDefault();
   const btn = $<HTMLButtonElement>('save-btn');
@@ -3436,6 +3526,8 @@ $('settings-form').addEventListener('submit', async (e) => {
         enableExtensions: $<HTMLInputElement>('enable-extensions').checked,
         enableSkills: $<HTMLInputElement>('enable-skills').checked,
         enableRules: $<HTMLInputElement>('enable-rules').checked,
+        autoTitle: $<HTMLInputElement>('set-auto-title').checked,
+        titleModel: $<HTMLSelectElement>('set-title-model').value || '',
       },
     });
     if (snap) renderSnapshot(snap);

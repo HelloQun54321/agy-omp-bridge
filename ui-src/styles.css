@@ -2236,6 +2236,16 @@ html, body {
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 26%, transparent);
 }
 
+.setting-select:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.setting-select:disabled:hover {
+  background-color: rgba(255, 255, 255, 0.055);
+  border-color: rgba(255, 255, 255, 0.055);
+}
+
 .setting-select {
   appearance: none;
   -webkit-appearance: none;

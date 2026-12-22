@@ -93,6 +93,44 @@ test('RunStore: create 与 beginTurn 重置并追加 user 事件', async () => {
   });
 });
 
+test('RunStore: title 初始为 null，update 持久化并递增 rev', async () => {
+  await withTempRunStore(async (dir) => {
+    const store = new RunStore(dir);
+    const created = store.create({ id: 'run-title', task: '生成标题任务', status: 'queued' });
+
+    assert.equal(created.title, null);
+    assert.equal(store.getDetail('run-title').run.title, null);
+    assert.equal(store.list(10)[0].title, null);
+
+    const updated = store.update('run-title', { title: '修复构建错误' }, { persist: true });
+    assert.equal(updated.title, '修复构建错误');
+    assert.equal(store.getDetail('run-title').run.title, '修复构建错误');
+    assert.equal(store.getDetail('run-title').rev, 2);
+    assert.equal(store.list(10)[0].title, '修复构建错误');
+
+    const persisted = JSON.parse(readFileSync(store.indexPath, 'utf8'));
+    assert.equal(persisted[0].title, '修复构建错误');
+
+    // 已有 title 不覆盖（调用方仅在尚无 title 时更新）
+    const titleFromMeta = store.create({ id: 'run-meta', task: 'meta title', status: 'queued', title: '已有标题' });
+    assert.equal(titleFromMeta.title, '已有标题');
+
+    // 重新加载后 title 保持，历史 index.json 缺省 title 视为 null
+    const reloaded = new RunStore(dir);
+    assert.equal(reloaded.getDetail('run-title').run.title, '修复构建错误');
+    assert.equal(reloaded.list(10).find((r) => r.id === 'run-meta').title, '已有标题');
+
+    const legacyIndex = JSON.parse(readFileSync(store.indexPath, 'utf8')).map((r) => {
+      const { title, ...rest } = r;
+      return rest;
+    });
+    writeFileSync(store.indexPath, JSON.stringify(legacyIndex), 'utf8');
+    const legacyStore = new RunStore(dir);
+    assert.equal(legacyStore.getDetail('run-title').run.title, null);
+    assert.equal(legacyStore.list(10).find((r) => r.id === 'run-title').title, null);
+  });
+});
+
 test('RunStore: update persist:false 不写 index.json', async () => {
   await withTempRunStore(async (dir) => {
     const store = new RunStore(dir);

@@ -86,6 +86,7 @@ Open **OMP Bridge → Settings** to control:
 | `full` | Inherits `omp`'s default tool set and configured MCP servers. |
 
 - **Allow caller overrides** *(default: off)* — keeps your sidebar Settings strictly enforced unless you explicitly allow the calling model to override `model`, `thinking`, `permission_mode`, or `tools`.
+- **Auto-generated titles** — lightweight-model titles for runs, optionally following a dedicated title model.
 - **Concurrency, timeouts, and Extensions / Skills / Rules** — saved to `~/.omp/agent/agy-omp-bridge.json`.
 
 ### 3. Delegate from Chat — or launch with 0 AGY tokens
@@ -189,6 +190,8 @@ Settings saved in the sidebar UI always take precedence over `OMP_BRIDGE_*` envi
 | `OMP_BRIDGE_SKILLS` | `true` | Enable `omp` skills (`false` passes `--no-skills`). |
 | `OMP_BRIDGE_RULES` | `true` | Enable `omp` rules (`false` passes `--no-rules`). |
 | `OMP_BRIDGE_ALLOW_CALLER_OVERRIDE` | `false` | Allow MCP callers to override saved model/thinking/permission settings. |
+| `OMP_BRIDGE_AUTO_TITLE` | `true` | Auto-generate concise conversation titles. |
+| `OMP_BRIDGE_TITLE_MODEL` | unset (lightweight role) | Model used to generate conversation titles. |
 
 </details>
 

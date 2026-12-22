@@ -277,6 +277,25 @@
                     <input id="allow-caller-override" name="allowCallerOverride" type="checkbox" switch />
                   </div>
 
+                  <!-- Auto-generate conversation titles -->
+                  <div class="setting-row">
+                    <div class="setting-text">
+                      <label for="set-auto-title" id="lbl-auto-title" class="setting-label">自动生成对话标题</label>
+                      <span id="hint-auto-title" class="setting-desc"></span>
+                    </div>
+                    <input id="set-auto-title" name="autoTitle" type="checkbox" switch checked />
+                  </div>
+
+                  <!-- Title generation model -->
+                  <div class="setting-row">
+                    <div class="setting-text">
+                      <label for="set-title-model" id="lbl-title-model" class="setting-label">标题生成模型</label>
+                    </div>
+                    <select id="set-title-model" name="titleModel" class="setting-select">
+                      <option value="">自动（轻量模型）</option>
+                    </select>
+                  </div>
+
                   <!-- Concurrency -->
                   <div class="setting-row">
                     <div class="setting-text">

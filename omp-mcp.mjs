@@ -26,6 +26,7 @@ import { spawnOmpRun } from './lib/omp-runner.mjs';
 import { RunStore } from './lib/run-store.mjs';
 import { clampInt, resetUserSettings, resolveEffectiveSettings, writeUserSettings } from './lib/settings.mjs';
 import { launchTernResume, writeSystemClipboard } from './lib/tern-bin.mjs';
+import { createTitleQueue, generateRunTitle, pickTitleModel } from './lib/title-gen.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const UI_HTML_PATH = path.join(HERE, 'ui', 'panel.html');
@@ -44,6 +45,7 @@ const SERVER_INSTRUCTIONS = [
 ].join(' ');
 
 const runStore = new RunStore();
+const titleQueue = createTitleQueue({ maxConcurrent: 4 });
 
 // Global concurrency pool shared across all omp_run, omp_run_parallel, omp_start, and UI runs
 let activeSlots = 0;
@@ -513,6 +515,7 @@ function resolveRunConfig(args, { isUi = false } = {}) {
 
 function executeManagedRun(args, { source = 'omp_run', requestId = null, onBatchProgress = null, appendToRunId = null } = {}) {
   const cfg = resolveRunConfig(args, { isUi: source === 'sidebar_ui' });
+  const { effective: effectiveSettings } = resolveEffectiveSettings();
   const fp = fingerprint(cfg.task, cfg.cwd, cfg.model);
 
   if (cfg.sessionId && lockedSessions.has(cfg.sessionId)) {
@@ -561,6 +564,29 @@ function executeManagedRun(args, { source = 'omp_run', requestId = null, onBatch
       permissionMode: cfg.permissionMode,
       sessionId: cfg.sessionId,
     });
+    if (!appendToRunId && effectiveSettings.autoTitle !== false) {
+      const titleTask = cfg.task;
+      const fallbackTitleModel = cfg.model || '';
+      const configuredTitleModel = effectiveSettings.titleModel || '';
+      titleQueue.enqueue(async () => {
+        let titleCatalog = null;
+        try {
+          titleCatalog = loadOmpCatalog();
+        } catch {
+          titleCatalog = null;
+        }
+        const titleModel = pickTitleModel({
+          titleModel: configuredTitleModel,
+          catalog: titleCatalog,
+          fallbackModel: fallbackTitleModel,
+        });
+        const title = await generateRunTitle({ task: titleTask, model: titleModel });
+        if (!title) return;
+        const current = runStore.getDetail(runId)?.run;
+        if (!current || current.title) return;
+        runStore.update(runId, { title }, { persist: true });
+      });
+    }
   }
 
   let handle = null;
@@ -973,6 +999,13 @@ function handleCancel(args) {
 
 // ---------- UI / App-only Handlers ----------
 
+async function handleUiSaveSettings(args) {
+  writeUserSettings(args?.patch || {});
+  drainSlotQueue();
+  const snap = await buildSnapshot(false);
+  return { content: [{ type: 'text', text: 'saved' }], structuredContent: snap };
+}
+
 async function buildSnapshot(refreshQuota = false) {
   const bin = getOmpBinInfo({ refresh: refreshQuota });
   const catalog = loadOmpCatalog();
@@ -1084,12 +1117,8 @@ async function handleCall(params, requestId) {
         const snap = await buildSnapshot(Boolean(args?.refresh_quota));
         return { content: [{ type: 'text', text: 'ok' }], structuredContent: snap };
       }
-      case 'omp_ui_save_settings': {
-        writeUserSettings(args?.patch || {});
-        drainSlotQueue();
-        const snap = await buildSnapshot(false);
-        return { content: [{ type: 'text', text: 'saved' }], structuredContent: snap };
-      }
+      case 'omp_ui_save_settings':
+        return await handleUiSaveSettings(args);
       case 'omp_ui_reset_settings': {
         resetUserSettings();
         drainSlotQueue();
