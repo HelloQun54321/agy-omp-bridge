@@ -3,6 +3,9 @@
   "displayName": "OMP Bridge",
   "version": "0.1.0",
   "description": "Bridge oh-my-pi (omp) headless workers (OpenCode Go DeepSeek, Muse Ember 1.1, etc.) into Antigravity with shared concurrency control, quota tracking, and a sidebar panel.",
+  "license": "MIT",
+  "author": "HelloQun54321",
+  "repository": "https://github.com/HelloQun54321/agy-omp-bridge",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
     "Use omp_list_models to inspect available omp models and defaults",

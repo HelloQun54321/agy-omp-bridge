@@ -2,8 +2,26 @@
   "name": "agy-omp-bridge",
   "version": "0.1.0",
   "description": "Zero-runtime-dependency MCP bridge and Antigravity sidebar plugin for oh-my-pi (omp) headless workers with OpenCode Go quota & concurrency control.",
-  "type": "module",
+  "author": "HelloQun54321",
   "license": "MIT",
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/HelloQun54321/agy-omp-bridge.git"
+  },
+  "homepage": "https://github.com/HelloQun54321/agy-omp-bridge#readme",
+  "bugs": {
+    "url": "https://github.com/HelloQun54321/agy-omp-bridge/issues"
+  },
+  "keywords": [
+    "antigravity",
+    "mcp",
+    "mcp-app",
+    "oh-my-pi",
+    "omp",
+    "opencode",
+    "ai-agent"
+  ],
   "engines": {
     "node": ">=22.5.0"
   },

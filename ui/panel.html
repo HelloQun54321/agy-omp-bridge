@@ -655,7 +655,7 @@ html, body {
   background: #ffdca6;
   opacity: 1;
   box-shadow: 0 0 6px rgba(255, 162, 62, 0.85), 0 0 0 3px var(--accent-soft);
-  animation: dsh-pulse 1.6s ease-in-out infinite;
+  animation: omp-pulse 1.6s ease-in-out infinite;
 }
 
 .status-dot.is-queued { background: var(--warn); opacity: 1; }
@@ -665,7 +665,7 @@ html, body {
 .status-dot.is-idle_timeout,
 .status-dot.is-startup_timeout { background: var(--err); opacity: 1; }
 
-@keyframes dsh-pulse {
+@keyframes omp-pulse {
   0%, 100% { opacity: 1; transform: scale(1); }
   50% { opacity: 0.45; transform: scale(0.85); }
 }
@@ -1024,10 +1024,10 @@ html, body {
   vertical-align: -2px;
   border-radius: 1.5px;
   background: rgba(244, 239, 230, 0.72);
-  animation: dsh-caret-blink 0.95s steps(2, start) infinite;
+  animation: omp-caret-blink 0.95s steps(2, start) infinite;
 }
 
-@keyframes dsh-caret-blink {
+@keyframes omp-caret-blink {
   0%, 100% { opacity: 0.82; }
   50% { opacity: 0.12; }
 }
@@ -1300,7 +1300,7 @@ html, body {
   vertical-align: -1px;
   border-radius: 1.5px;
   background: rgba(244, 239, 230, 0.6);
-  animation: dsh-caret-blink 0.95s steps(2, start) infinite;
+  animation: omp-caret-blink 0.95s steps(2, start) infinite;
 }
 
 /* ---------- Tool call row ---------- */
@@ -2587,7 +2587,7 @@ details[open] > summary > .disclosure-caret { transform: rotate(90deg); }
 </style>
   </head>
   <body>
-    <!-- AGY Steins;Gate wallpaper layer (behind every glass surface) -->
+    <!-- Active Antigravity theme wallpaper layer (behind every glass surface) -->
     <div id="agy-wallpaper-layer" class="wallpaper-layer" aria-hidden="true">
       <div class="wallpaper-vignette"></div>
     </div>
