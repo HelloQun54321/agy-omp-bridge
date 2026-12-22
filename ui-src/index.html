@@ -9,6 +9,11 @@
     <style>/*__INLINE_CSS__*/</style>
   </head>
   <body>
+    <!-- AGY Steins;Gate wallpaper layer (behind every glass surface) -->
+    <div id="agy-wallpaper-layer" class="wallpaper-layer" aria-hidden="true">
+      <div class="wallpaper-vignette"></div>
+    </div>
+
     <div class="app-shell">
       <header id="main-topbar" class="topbar">
         <nav class="nav-tabs" role="tablist" aria-label="OMP Bridge views">
@@ -54,6 +59,9 @@
           <div class="sub-toolbar">
             <div class="sub-toolbar-left">
               <span id="slots-pill" class="slots-indicator"></span>
+              <button id="quota-summary" type="button" class="quota-summary" title="刷新额度" aria-label="刷新额度" hidden>
+                <span id="quota-summary-items" class="quota-summary-items"></span>
+              </button>
             </div>
             <div class="sub-toolbar-right">
               <button id="clear-runs-btn" type="button" class="icon-btn" title="清理已完成" aria-label="Clear finished">
@@ -105,13 +113,6 @@
               <p id="agents-empty-title" class="empty-title">暂无子代理运行记录</p>
             </div>
           </div>
-
-          <footer id="mini-quota-bar" class="bottom-status-bar" hidden>
-            <div id="mini-quota-items" class="bottom-status-items"></div>
-            <button id="mini-quota-refresh" type="button" class="icon-btn icon-btn-sm" title="刷新额度" aria-label="Refresh quota">
-              <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 8a5 5 0 1 1-1.35-3.4"/><path d="M13 2.5v2.6h-2.6"/></svg>
-            </button>
-          </footer>
         </div>
 
         <!-- Detail Conversation View -->
@@ -119,7 +120,7 @@
           <div class="detail-header">
             <div class="detail-topbar">
               <button id="detail-back-btn" type="button" class="icon-btn" title="返回" aria-label="Back">
-                <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.5 8h-9"/><path d="M7.5 3.5L3 8l4.5 4.5"/></svg>
+                <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.5 8h-9"/><path d="M7.5 3.5L4.5 6.5"/><path d="M7.5 12.5L4.5 9.5"/></svg>
               </button>
               <div class="detail-title-wrap">
                 <span id="detail-status-dot" class="status-dot"></span>
@@ -131,7 +132,6 @@
                 <button id="detail-refresh-btn" type="button" class="icon-btn" title="刷新" aria-label="Refresh">
                   <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 8a5 5 0 1 1-1.35-3.4"/><path d="M13 2.5v2.6h-2.6"/></svg>
                 </button>
-                <button id="detail-stop-btn" type="button" class="btn-danger-pill" hidden>停止</button>
               </div>
             </div>
           </div>
@@ -139,14 +139,25 @@
           <div id="detail-messages" class="detail-messages"></div>
 
           <div class="detail-bottom">
-            <div class="composer-card">
+            <div id="detail-work-line" class="work-line" hidden>
+              <svg class="work-spinner" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M8 2.25v2.1M8 11.65v2.1M2.25 8h2.1M11.65 8h2.1M3.9 3.9l1.5 1.5M10.6 10.6l1.5 1.5M12.1 3.9l-1.5 1.5M5.4 10.6l-1.5 1.5"/></svg>
+              <span id="detail-work-text"></span>
+            </div>
+            <div class="composer-card detail-composer-card">
               <textarea
                 id="followup-input"
                 rows="1"
-                placeholder="继续向 omp 追问…"
+                placeholder="继续追问或下达下一步指令..."
               ></textarea>
-              <div class="composer-bar">
-                <span id="detail-composer-hint" class="composer-chip"></span>
+              <div class="composer-actions-row">
+                <button
+                  id="detail-stop-btn"
+                  type="button"
+                  class="stop-circle-btn"
+                  title="停止"
+                  aria-label="Stop"
+                  hidden
+                >■</button>
                 <button
                   id="followup-send-btn"
                   type="button"
@@ -158,11 +169,12 @@
                 </button>
               </div>
             </div>
+            <div id="detail-composer-hint" class="composer-meta-line"></div>
           </div>
         </div>
       </section>
 
-      <!-- TAB 2: SETTINGS (Exact AGY / DSH Bridge settings layout) -->
+      <!-- TAB 2: SETTINGS -->
       <section id="view-settings" class="settings-pane" role="tabpanel" aria-labelledby="tab-settings" hidden>
         <div class="settings-scroll">
           <div class="settings-inner">

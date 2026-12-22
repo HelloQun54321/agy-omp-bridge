@@ -8,6 +8,7 @@ import path from 'node:path';
 import readline from 'node:readline';
 import { fileURLToPath } from 'node:url';
 
+import { getActiveAgyTheme } from './lib/agy-theme.mjs';
 import { loadOmpCatalog, sanitizeError, stripThinkingSuffix } from './lib/catalog.mjs';
 import {
   DEFAULT_MAX_CONCURRENT,
@@ -354,6 +355,17 @@ function buildToolsList() {
       _meta: { ui: { visibility: ['app'] } },
     },
     {
+      name: 'omp_ui_theme',
+      description: 'Fetch the active Antigravity plugin theme (seeds and CSP-safe wallpaper data URL) for the sidebar UI.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          mode: { type: 'string', enum: ['dark', 'light'], description: 'Optional theme mode (default dark).' },
+        },
+      },
+      _meta: { ui: { visibility: ['app'] } },
+    },
+    {
       name: 'omp_ui_runs_list',
       description: 'List recent OMP Bridge runs.',
       inputSchema: { type: 'object', properties: { limit: { type: 'integer' } } },
@@ -492,6 +504,8 @@ function executeManagedRun(args, { source = 'omp_run', requestId = null, onBatch
       status: 'queued',
       task: cfg.task,
       model: cfg.model || existingRun.model || '(omp default)',
+      requestedModel: cfg.model || '',
+      fallback: false,
       thinking: cfg.thinking,
       permissionMode: cfg.permissionMode,
     });
@@ -503,6 +517,8 @@ function executeManagedRun(args, { source = 'omp_run', requestId = null, onBatch
       task: cfg.task,
       cwd: cfg.cwd,
       model: cfg.model || '(omp default)',
+      requestedModel: cfg.model || '',
+      fallback: false,
       thinking: cfg.thinking,
       permissionMode: cfg.permissionMode,
       sessionId: cfg.sessionId,
@@ -537,6 +553,8 @@ function executeManagedRun(args, { source = 'omp_run', requestId = null, onBatch
           terminationReason: 'cancelled',
           durationMs: 0,
           model: cfg.model,
+          requestedModel: cfg.model || null,
+          fallback: false,
           sessionId: cfg.sessionId,
           usage: null,
           costUsd: 0,
@@ -563,6 +581,32 @@ function executeManagedRun(args, { source = 'omp_run', requestId = null, onBatch
             runStore.update(runId, { sessionId: ev.text });
           }
           runStore.appendEvent(runId, ev);
+          if (ev.kind === 'model') runStore.flushEvents(runId);
+          if (ev.kind === 'retry' && (ev.status === 'recovered' || ev.status === 'failed')) {
+            runStore.flushEvents(runId);
+          }
+        },
+        onStatsUpdate: (stats) => {
+          runStore.update(
+            runId,
+            {
+              usage: stats.usage,
+              costUsd: stats.costUsd,
+              ttftMs: stats.ttftMs,
+              tokPerSec: stats.tokPerSec,
+              diffAdded: stats.diffAdded,
+              diffRemoved: stats.diffRemoved,
+              toolCount: stats.toolCount,
+            },
+            { persist: false }
+          );
+        },
+        onModelChange: (info) => {
+          runStore.update(runId, {
+            model: info.model || cfg.model || '',
+            requestedModel: info.requestedModel || cfg.model || '',
+            fallback: Boolean(info.fallback),
+          });
         },
       });
 
@@ -572,12 +616,18 @@ function executeManagedRun(args, { source = 'omp_run', requestId = null, onBatch
         endedAt: Date.now(),
         durationMs: result.durationMs,
         model: result.model || cfg.model || '',
+        requestedModel: result.requestedModel || cfg.model || '',
+        fallback: Boolean(result.fallback),
         sessionId: result.sessionId || cfg.sessionId || null,
         answer: result.answer || '',
         error: result.error || null,
         usage: result.usage || null,
         costUsd: typeof result.costUsd === 'number' ? result.costUsd : null,
         toolCount: result.toolCount || 0,
+        ttftMs: result.ttftMs ?? null,
+        tokPerSec: result.tokPerSec ?? null,
+        diffAdded: result.diffAdded ?? 0,
+        diffRemoved: result.diffRemoved ?? 0,
       });
       runStore.flushEvents(runId);
       return result;
@@ -593,10 +643,17 @@ function executeManagedRun(args, { source = 'omp_run', requestId = null, onBatch
 }
 
 function formatRunText(res, label = null) {
+  const modelLabel = res.model
+    ? `model=${res.model}${
+        res.fallback && res.requestedModel && res.requestedModel !== res.model
+          ? ` (fallback from ${res.requestedModel})`
+          : ''
+      }`
+    : null;
   const header = [
     label ? `[${label}]` : null,
     `status=${res.ok ? 'ok' : res.terminationReason || 'error'}`,
-    res.model ? `model=${res.model}` : null,
+    modelLabel,
     res.sessionId ? `session_id=${res.sessionId}` : null,
     typeof res.durationMs === 'number' ? `duration=${(res.durationMs / 1000).toFixed(1)}s` : null,
     res.toolCount ? `tools=${res.toolCount}` : null,
@@ -957,6 +1014,14 @@ async function handleCall(params, requestId) {
       case 'omp_ui_quota': {
         const quota = await getOpenCodeGoQuota({ refresh: Boolean(args?.refresh) });
         return { content: [{ type: 'text', text: formatQuotaSummaryLine(quota) || quota.error || 'ok' }], structuredContent: quota };
+      }
+      case 'omp_ui_theme': {
+        const theme = getActiveAgyTheme({ mode: args?.mode });
+        const wp = theme.wallpaper;
+        const summary =
+          `mode=${theme.mode} | theme=${theme.found ? theme.label || theme.themeId || 'unknown' : 'fallback'}` +
+          ` | wallpaper=${wp ? `${wp.mime} (${wp.bytes} bytes)` : 'none'}`;
+        return { content: [{ type: 'text', text: summary }], structuredContent: theme };
       }
       case 'omp_ui_runs_list': {
         const runs = runStore.list(clampInt(args?.limit, 40, 1, 60));

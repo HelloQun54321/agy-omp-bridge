@@ -47,6 +47,26 @@ interface Snapshot {
   runs: Array<any>;
 }
 
+interface ThemeInfo {
+  found?: boolean;
+  themeId?: string;
+  label?: string;
+  mode?: string;
+  seeds?: {
+    background?: string;
+    primary?: string;
+    codeForeground?: string;
+    [key: string]: unknown;
+  } | null;
+  wallpaper?: {
+    dataUrl?: string;
+    opacity?: number;
+    rendering?: string;
+  } | null;
+}
+
+type ToolKind = 'read' | 'search' | 'edit' | 'write' | 'bash' | 'web' | 'other';
+
 interface RawEvent {
   id?: string;
   ts?: number;
@@ -58,6 +78,24 @@ interface RawEvent {
   result?: string;
   isError?: boolean;
   status?: string;
+  // Enhanced contract fields
+  startedAt?: number;
+  endedAt?: number;
+  durationMs?: number;
+  done?: boolean;
+  running?: boolean;
+  toolKind?: string;
+  filePath?: string;
+  firstLine?: string | number;
+  added?: number;
+  removed?: number;
+  attempt?: number;
+  maxAttempts?: number;
+  from?: string;
+  to?: string;
+  fallback?: boolean;
+  reason?: string;
+  diff?: string;
 }
 
 interface NormalizedToolStep {
@@ -69,6 +107,17 @@ interface NormalizedToolStep {
   result: string;
   isError: boolean;
   running: boolean;
+  toolKind: ToolKind;
+  filePath: string;
+  firstLine: string;
+  added?: number;
+  removed?: number;
+  diff?: string;
+  durationMs?: number;
+  startedAt?: number;
+  endedAt?: number;
+  ts?: number;
+  callId?: string;
 }
 
 interface NormalizedThinkingStep {
@@ -76,14 +125,35 @@ interface NormalizedThinkingStep {
   kind: 'thinking';
   text: string;
   streaming: boolean;
+  startedAt?: number;
+  durationMs?: number;
+  done: boolean;
+  ts?: number;
 }
 
 type StepItem = NormalizedToolStep | NormalizedThinkingStep;
 
+interface AssistantSegment {
+  key: string;
+  kind: 'assistant';
+  text: string;
+  isStreaming: boolean;
+  telemetry: string | null;
+}
+
 type RenderSegment =
   | { key: string; kind: 'user'; text: string }
-  | { key: string; kind: 'steps'; items: StepItem[]; isLive: boolean }
-  | { key: string; kind: 'assistant'; text: string; isStreaming: boolean }
+  | {
+      key: string;
+      kind: 'steps';
+      items: StepItem[];
+      isLive: boolean;
+      startedAt: number | null;
+      durationMs: number;
+    }
+  | AssistantSegment
+  | { key: string; kind: 'model'; title: string; text: string; from?: string; to?: string; fallback?: boolean; reason?: string }
+  | { key: string; kind: 'retry'; status: string; attempt?: number; maxAttempts?: number; text: string }
   | { key: string; kind: 'error'; text: string };
 
 type Lang = 'zh' | 'en';
@@ -98,20 +168,20 @@ const I18N = {
     emptyRuns: '暂无子代理记录',
     groupRunning: '运行中',
     groupHistory: '历史记录',
-    newPlaceholder: '输入要交给 omp 执行的任务…',
-    followupPlaceholder: '继续向 omp 追问…',
-    followupBusy: '运行中，点右上角停止可中断…',
+    newPlaceholder: '让 omp 执行任务（0 AGY Token）…',
+    followupPlaceholder: '继续追问或下达下一步指令...',
     stop: '停止',
+    refreshQuota: '刷新额度',
     copyTern: 'Tern 接管',
     copied: '已复制',
-    thinkingLabel: '思考过程',
-    thinkingLive: '正在思考…',
-    stepsLabel: (n: number) => `已执行 ${n} 个步骤`,
-    stepsLive: (n: number) => `正在执行（${n} 步）`,
+    thinkingLabel: '思考',
     toolInput: '输入',
     toolOutput: '输出',
     runningSlots: (a: number, q: number) => (q > 0 ? `${a} 运行中 · ${q} 排队` : `${a} 运行中`),
     modelHeading: '模型与执行',
+    fallbackTag: '回退',
+    modelSwitch: '切换模型',
+    fallbackTitle: (req: string, actual: string) => `请求: ${req} → 实际: ${actual}`,
     lblDefaultModel: '默认模型',
     autoModel: '自动（config.yml）',
     lblThinking: '思考深度',
@@ -144,6 +214,24 @@ const I18N = {
     resetsAt: (s: string) => `重置于 ${s}`,
     authOk: '已就绪',
     authCustom: '自定义',
+    // Detail timeline labels
+    workingTitle: '处理中',
+    workedFor: (dur: string) => `处理用时 ${dur}`,
+    thinkingElapsed: (sec: string) => `Thinking... ${sec}秒`,
+    thoughtLabel: '思考',
+    workLine: (sec: string, queued: boolean) => (queued ? '排队中…' : `${sec}秒 Working...`),
+    showMore: '展开全部',
+    showLess: '收起',
+    diffUnchanged: (n: number) => (n > 0 ? `··· ${n} 行未更改` : '···'),
+    diffMoreLines: (n: number) => `${n} more lines · 显示全部`,
+    copy: '复制',
+    copiedShort: '已复制',
+    toolNames: { read: 'Read', search: 'Search', edit: 'Edit', write: 'Write', bash: 'Bash', web: 'Web', other: 'Tool' } as Record<ToolKind, string>,
+    toolThinking: '思考',
+    stepsSummary: (tools: number, steps: number) => `${tools} 个工具 · ${steps} 个步骤`,
+    retrying: (a: number, m: number) => (m > 0 ? `正在重试 (${a}/${m})…` : `正在重试 (${a})…`),
+    recovered: (n: number) => `重试 ${n} 次后已恢复`,
+    retryFailed: (n: number) => (n > 0 ? `重试失败（${n} 次）` : '重试失败'),
   },
   en: {
     tabAgents: 'Subagents',
@@ -155,19 +243,19 @@ const I18N = {
     groupRunning: 'Running',
     groupHistory: 'History',
     newPlaceholder: 'Ask omp to run a task…',
-    followupPlaceholder: 'Ask omp a follow-up…',
-    followupBusy: 'Running… click Stop to interrupt',
+    followupPlaceholder: 'What are we cooking?',
     stop: 'Stop',
+    refreshQuota: 'Refresh quota',
     copyTern: 'Tern',
     copied: 'Copied',
     thinkingLabel: 'Thought',
-    thinkingLive: 'Thinking…',
-    stepsLabel: (n: number) => `Ran ${n} steps`,
-    stepsLive: (n: number) => `Working (${n} steps)`,
     toolInput: 'Input',
     toolOutput: 'Output',
     runningSlots: (a: number, q: number) => (q > 0 ? `${a} running · ${q} queued` : `${a} running`),
     modelHeading: 'Model & Execution',
+    fallbackTag: 'fallback',
+    modelSwitch: 'Model',
+    fallbackTitle: (req: string, actual: string) => `Requested: ${req} → Actual: ${actual}`,
     lblDefaultModel: 'Model',
     autoModel: 'Auto (config.yml)',
     lblThinking: 'Thinking',
@@ -200,6 +288,24 @@ const I18N = {
     resetsAt: (s: string) => `Resets ${s}`,
     authOk: 'Ready',
     authCustom: 'Custom',
+    // Detail timeline labels
+    workingTitle: 'Working',
+    workedFor: (dur: string) => `Worked for ${dur}`,
+    thinkingElapsed: (sec: string) => `Thinking... ${sec}s`,
+    thoughtLabel: 'Thought',
+    workLine: (sec: string, queued: boolean) => (queued ? 'Queued…' : `${sec}s Working...`),
+    showMore: 'Show more',
+    showLess: 'Show less',
+    diffUnchanged: (n: number) => (n > 0 ? `··· ${n} unchanged ${n === 1 ? 'line' : 'lines'}` : '···'),
+    diffMoreLines: (n: number) => `${n} more lines · Show all`,
+    copy: 'Copy',
+    copiedShort: 'Copied',
+    toolNames: { read: 'Read', search: 'Search', edit: 'Edit', write: 'Write', bash: 'Bash', web: 'Web', other: 'Tool' } as Record<ToolKind, string>,
+    toolThinking: 'Thought',
+    stepsSummary: (tools: number, steps: number) => `${tools} tools · ${steps} steps`,
+    retrying: (a: number, m: number) => (m > 0 ? `Retrying (${a}/${m})…` : `Retrying (${a})…`),
+    recovered: (n: number) => `Recovered after ${n} retry${n === 1 ? '' : 's'}`,
+    retryFailed: (n: number) => (n > 0 ? `Retry failed (${n})` : 'Retry failed'),
   },
 };
 
@@ -223,13 +329,18 @@ let followupSubmitting = false;
 let inlineStatusTimer: number | null = null;
 let saveBtnTimer: number | null = null;
 let resetBtnTimer: number | null = null;
+let liveTimer: number | null = null;
+let themeFetchSeq = 0;
 
 // Incremental detail rendering state
 let lastDetailRunId: string | null = null;
 let lastDetailSig = '';
 let lastRenderedSegments: RenderSegment[] = [];
 const userDetailsPref = new Map<string, boolean>();
+const userFoldPref = new Map<string, boolean>();
+const diffExpandPref = new Map<string, boolean>();
 const segmentElMap = new Map<string, HTMLElement>();
+const renderedMarkdownMap = new WeakMap<HTMLElement, string>();
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const t = () => I18N[lang];
@@ -248,9 +359,47 @@ function shortModel(model: string | null | undefined): string {
   return i >= 0 ? model.slice(i + 1) : model;
 }
 
+interface RunModelInfo {
+  model?: string | null;
+  requestedModel?: string | null;
+  fallback?: boolean;
+}
+
+function isFallbackRun(r: RunModelInfo | null | undefined): boolean {
+  if (!r) return false;
+  if (r.fallback) return true;
+  return Boolean(r.requestedModel && r.model && r.requestedModel !== r.model);
+}
+
+function modelWithFallbackHtml(r: RunModelInfo | null | undefined): string {
+  const modelName = shortModel(r?.model);
+  if (!isFallbackRun(r)) return esc(modelName);
+  const requested = String(r?.requestedModel || '');
+  const actual = String(r?.model || '');
+  const tip = requested ? t().fallbackTitle(requested, actual) : actual;
+  return `<span class="model-fallback-wrap" title="${esc(tip)}"><span class="model-name">${esc(modelName)}</span><span class="fallback-tag">${esc(t().fallbackTag)}</span></span>`;
+}
+
 function fmtDur(ms: number | null | undefined): string {
   if (typeof ms !== 'number') return '';
   return ms < 1000 ? `${Math.round(ms)}ms` : `${(ms / 1000).toFixed(1)}s`;
+}
+
+function fmtStageDuration(ms: number): string {
+  if (!Number.isFinite(ms) || ms < 0) ms = 0;
+  const totalSec = ms / 1000;
+  if (lang === 'zh') {
+    if (totalSec < 60) return `${totalSec < 10 ? totalSec.toFixed(1) : Math.round(totalSec)}秒`;
+    const m = Math.floor(totalSec / 60);
+    const s = Math.round(totalSec % 60);
+    if (m >= 60) return `${Math.floor(m / 60)}小时 ${m % 60}分`;
+    return `${m}分 ${s}秒`;
+  }
+  if (totalSec < 60) return `${totalSec < 10 ? totalSec.toFixed(1) : Math.round(totalSec)}s`;
+  const m = Math.floor(totalSec / 60);
+  const s = Math.round(totalSec % 60);
+  if (m >= 60) return `${Math.floor(m / 60)}h ${m % 60}m`;
+  return `${m}m ${s}s`;
 }
 
 function fmtRelTime(ts: number | null | undefined): string {
@@ -288,6 +437,33 @@ function statusClass(status: string): string {
   return '';
 }
 
+function pickNum(...vals: unknown[]): number | null {
+  for (const v of vals) {
+    if (v === null || v === undefined || v === '') continue;
+    const n = typeof v === 'number' ? v : Number(v);
+    if (Number.isFinite(n)) return n;
+  }
+  return null;
+}
+
+function formatCompactTokens(n: number): string {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`;
+  if (n >= 1000) return `${Math.round(n / 1000)}K`;
+  return String(Math.round(n));
+}
+
+function formatCost(n: number): string {
+  if (n > 0 && n < 0.01) return n.toFixed(4);
+  return n.toFixed(2);
+}
+
+function compactCwd(cwd: string | null | undefined): string {
+  if (!cwd) return '';
+  const parts = String(cwd).split(/[\\/]+/).filter(Boolean);
+  if (parts.length <= 2) return String(cwd);
+  return parts.slice(-2).join('/');
+}
+
 function flashButtonText(btnId: string, tempText: string, restoreText: () => string, kind: 'save' | 'reset') {
   const el = $(btnId);
   el.textContent = tempText;
@@ -298,6 +474,26 @@ function flashButtonText(btnId: string, tempText: string, restoreText: () => str
   }, 1600);
   if (kind === 'save') saveBtnTimer = tid;
   else resetBtnTimer = tid;
+}
+
+function renderDetailMetaLine(r: any) {
+  const el = document.getElementById('detail-composer-hint');
+  if (!el) return;
+  if (el.classList.contains('is-err')) return;
+  if (!r) {
+    el.innerHTML = '';
+    return;
+  }
+  const parts: string[] = [];
+  parts.push(modelWithFallbackHtml(r));
+  if (r.cwd) {
+    parts.push(`<span class="meta-cwd" title="${esc(r.cwd)}">${esc(compactCwd(r.cwd))}</span>`);
+  }
+  if (r.permissionMode) parts.push(esc(r.permissionMode));
+  const usage = r.usage && typeof r.usage === 'object' ? r.usage : {};
+  const cost = pickNum(r.costUsd, usage.costUsd, usage.cost?.total, usage.cost);
+  if (cost !== null) parts.push(`<span class="meta-cost">$${esc(formatCost(cost))}</span>`);
+  el.innerHTML = parts.join('<span class="meta-sep">·</span>');
 }
 
 function showInlineError(msg: string) {
@@ -314,21 +510,76 @@ function showInlineError(msg: string) {
     return;
   }
   if (selectedRunId) {
-    const el = $('detail-composer-hint');
+    const el = document.getElementById('detail-composer-hint');
+    if (!el) return;
     el.textContent = msg;
     el.classList.add('is-err');
     if (inlineStatusTimer) clearTimeout(inlineStatusTimer);
     inlineStatusTimer = window.setTimeout(() => {
       el.classList.remove('is-err');
-      if (currentDetailRun) {
-        el.textContent = currentDetailRun.sessionId
-          ? `${shortModel(currentDetailRun.model)} · ${currentDetailRun.permissionMode} · #${currentDetailRun.sessionId.slice(0, 8)}`
-          : `${shortModel(currentDetailRun.model)} · ${currentDetailRun.permissionMode}`;
-      }
+      if (currentDetailRun) renderDetailMetaLine(currentDetailRun);
+      else el.textContent = '';
     }, 4500);
     return;
   }
   console.error('[omp-bridge]', msg);
+}
+
+// ---------- AGY theme wallpaper (optional tool, never polled) ----------
+
+function currentThemeMode(explicit?: string): 'dark' | 'light' {
+  if (explicit === 'light' || explicit === 'dark') return explicit;
+  const attr = document.documentElement.dataset.theme;
+  if (attr === 'light' || attr === 'dark') return attr;
+  try {
+    return window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+  } catch {
+    return 'dark';
+  }
+}
+
+function renderWallpaperLayer(wallpaper: ThemeInfo['wallpaper']) {
+  const layer = document.getElementById('agy-wallpaper-layer');
+  if (!layer) return;
+  let img = layer.querySelector<HTMLImageElement>('.agy-wallpaper-img');
+  const url = wallpaper && typeof wallpaper.dataUrl === 'string' ? wallpaper.dataUrl : '';
+  if (!url) {
+    img?.remove();
+    layer.dataset.rendering = '';
+    return;
+  }
+  if (!img) {
+    img = document.createElement('img');
+    img.className = 'agy-wallpaper-img';
+    img.alt = '';
+    img.decoding = 'async';
+    img.setAttribute('aria-hidden', 'true');
+    layer.prepend(img);
+  }
+  if (img.getAttribute('src') !== url) img.src = url;
+  const rawOpacity = typeof wallpaper?.opacity === 'number' && Number.isFinite(wallpaper.opacity) ? wallpaper.opacity : 0.55;
+  const opacity = Math.min(1, Math.max(0.08, rawOpacity));
+  img.style.opacity = String(opacity);
+  layer.dataset.rendering = wallpaper?.rendering ? String(wallpaper.rendering) : '';
+}
+
+async function applyHostThemeWallpaper(explicitMode?: string) {
+  const seq = ++themeFetchSeq;
+  try {
+    const mode = currentThemeMode(explicitMode);
+    const info = await callTool<ThemeInfo>('omp_ui_theme', { mode });
+    if (seq !== themeFetchSeq || !info) return;
+    const root = document.documentElement;
+    const seeds = info.seeds;
+    if (seeds && typeof seeds === 'object') {
+      if (typeof seeds.background === 'string' && seeds.background) root.style.setProperty('--agy-seed-bg', seeds.background);
+      if (typeof seeds.primary === 'string' && seeds.primary) root.style.setProperty('--agy-seed-primary', seeds.primary);
+      if (typeof seeds.codeForeground === 'string' && seeds.codeForeground) root.style.setProperty('--agy-seed-code', seeds.codeForeground);
+    }
+    renderWallpaperLayer(info.wallpaper);
+  } catch {
+    /* optional tool or host without theme support: keep fallback glass */
+  }
 }
 
 // ---------- Full Safe DOM Markdown Renderer ----------
@@ -562,10 +813,14 @@ function applyLabels() {
   $('new-run-cancel').textContent = L.cancel;
   $('agents-empty-title').textContent = L.emptyRuns;
   $<HTMLTextAreaElement>('new-run-task').placeholder = L.newPlaceholder;
-  const isLive = Boolean(currentDetailRun && (currentDetailRun.status === 'running' || currentDetailRun.status === 'queued'));
-  $<HTMLTextAreaElement>('followup-input').placeholder = isLive ? L.followupBusy : L.followupPlaceholder;
-  $('detail-stop-btn').textContent = L.stop;
+  $<HTMLTextAreaElement>('followup-input').placeholder = L.followupPlaceholder;
+  const stopBtn = $('detail-stop-btn');
+  stopBtn.title = L.stop;
+  stopBtn.setAttribute('aria-label', L.stop);
   $('detail-resume-btn').textContent = L.copyTern;
+  const quotaSummary = $('quota-summary');
+  quotaSummary.title = L.refreshQuota;
+  quotaSummary.setAttribute('aria-label', L.refreshQuota);
 
   $('model-heading').textContent = L.modelHeading;
   $('lbl-default-model').textContent = L.lblDefaultModel;
@@ -595,19 +850,24 @@ function applyLabels() {
     renderEnvironment(snapshot);
     renderRunsList(snapshot.runs);
   }
+  if (currentDetailRun) {
+    renderDetailMetaLine(currentDetailRun);
+    updateLiveTimers();
+  }
 }
 
 function renderQuota(quota: Snapshot['quota'] | undefined) {
   const L = t();
-  const miniBar = $('mini-quota-bar');
-  const miniItems = $('mini-quota-items');
+  const summary = $('quota-summary');
+  const summaryItems = $('quota-summary-items');
   const card = $('quota-card');
   const grid = $('quota-grid');
   const errEl = $('quota-error');
   const updatedEl = $('quota-updated');
 
   if (!quota) {
-    miniBar.hidden = true;
+    summary.hidden = true;
+    summaryItems.innerHTML = '';
     card.hidden = true;
     return;
   }
@@ -616,7 +876,8 @@ function renderQuota(quota: Snapshot['quota'] | undefined) {
   updatedEl.textContent = quota.keySource || '';
 
   if (!quota.ok) {
-    miniBar.hidden = true;
+    summary.hidden = true;
+    summaryItems.innerHTML = '';
     grid.innerHTML = '';
     errEl.textContent = quota.error || 'Quota unavailable';
     errEl.hidden = false;
@@ -624,14 +885,14 @@ function renderQuota(quota: Snapshot['quota'] | undefined) {
   }
 
   errEl.hidden = true;
-  miniBar.hidden = false;
-  miniItems.innerHTML = quota.windows
+  summaryItems.innerHTML = quota.windows
     .map((w) => {
       const pct = w.percent === null || w.percent === undefined ? null : Math.round(w.percent);
       const cls = pctTone(pct);
       return `<span class="mini-quota-chip">${esc(L.miniLabels[w.key] || w.key)} <strong class="${cls}">${pct === null ? '?' : `${pct}%`}</strong></span>`;
     })
     .join('');
+  summary.hidden = quota.windows.length === 0;
 
   grid.innerHTML = quota.windows
     .map((w) => {
@@ -811,7 +1072,8 @@ function renderRunsList(runs: any[]) {
   const renderRow = (r: any) => {
     const preview = r.error ? r.error : (r.answer || '').replace(/\s+/g, ' ').trim();
     const cwdShort = r.cwd ? r.cwd.split(/[\\/]/).filter(Boolean).slice(-2).join('/') : '';
-    const metaParts = [shortModel(r.model), fmtDur(r.durationMs)].filter(Boolean).join(' · ');
+    const durText = fmtDur(r.durationMs);
+    const metaParts = [modelWithFallbackHtml(r), durText ? esc(durText) : ''].filter(Boolean).join(' · ');
     return `
       <div class="agent-row" role="button" tabindex="0" data-run-id="${esc(r.id)}">
         <div class="agent-row-top">
@@ -826,7 +1088,7 @@ function renderRunsList(runs: any[]) {
         ${preview ? `<div class="agent-row-preview ${r.error ? 'is-error' : ''}">${esc(preview.slice(0, 140))}</div>` : ''}
         <div class="agent-row-foot">
           <span class="agent-row-origin">${esc(cwdShort || r.source)}</span>
-          <span class="agent-row-meta">${esc(metaParts)}</span>
+          <span class="agent-row-meta">${metaParts}</span>
         </div>
       </div>
     `;
@@ -862,18 +1124,444 @@ function renderRunsList(runs: any[]) {
 
 // ---------- Incremental Streaming Detail View ----------
 
+const TOOL_KINDS: ToolKind[] = ['read', 'search', 'edit', 'write', 'bash', 'web', 'other'];
+
+const ICON_BRAIN =
+  '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.2 2.8c-1.5 0-2.6 1.1-2.6 2.5 0 .4.1.8.3 1.1-.8.4-1.3 1.2-1.3 2.1 0 1.3 1 2.3 2.3 2.4.2 1.2 1.2 2.1 2.5 2.1.7 0 1.3-.3 1.8-.8V4.1c-.5-.8-1.4-1.3-2.2-1.3Z"/><path d="M9.8 2.8c1.5 0 2.6 1.1 2.6 2.5 0 .4-.1.8-.3 1.1.8.4 1.3 1.2 1.3 2.1 0 1.3-1 2.3-2.3 2.4-.2 1.2-1.2 2.1-2.5 2.1-.7 0-1.3-.3-1.8-.8V4.1c.5-.8 1.4-1.3 2.2-1.3Z"/><path d="M8 4.4v6.8"/></svg>';
+const ICON_COPY =
+  '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5.4" y="5.4" width="7.2" height="8" rx="1.6"/><path d="M10.6 5.4V3.8c0-.8-.6-1.4-1.4-1.4H4.6c-.8 0-1.4.6-1.4 1.4v6.1c0 .8.6 1.4 1.4 1.4h.8"/></svg>';
+
+const TOOL_ICONS: Record<ToolKind, string> = {
+  read: '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 2.5h5l3 3V13a.5.5 0 0 1-.5.5h-7.5A.5.5 0 0 1 3.5 13V3a.5.5 0 0 1 .5-.5Z"/><path d="M9 2.5V5.5h3"/><path d="M5.5 8h5M5.5 10.4h3.5"/></svg>',
+  search: '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7" cy="7" r="4"/><path d="M10 10l3.2 3.2"/></svg>',
+  edit: '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.8 2.8l2.4 2.4-7.4 7.4-3 .6.6-3 7.4-7.4Z"/><path d="M9.4 4.2l2.4 2.4"/></svg>',
+  write: '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 2.5h5l3 3V13a.5.5 0 0 1-.5.5h-7.5A.5.5 0 0 1 3.5 13V3a.5.5 0 0 1 .5-.5Z"/><path d="M9 2.5V5.5h3"/><path d="M8 7.4v4M6 9.4h4"/></svg>',
+  bash: '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.2" y="3" width="11.6" height="10" rx="1.7"/><path d="M4.6 6.2l2 1.8-2 1.8"/><path d="M8 9.8h3"/></svg>',
+  web: '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="5.2"/><path d="M2.9 8h10.2"/><path d="M8 2.8c1.5 1.5 2.2 3.2 2.2 5.2S9.5 11.7 8 13.2C6.5 11.7 5.8 10 5.8 8S6.5 4.3 8 2.8Z"/></svg>',
+  other: '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="1.2"/><circle cx="3.6" cy="8" r="1.2"/><circle cx="12.4" cy="8" r="1.2"/></svg>',
+};
+
+const ICON_FLASK =
+  '<svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 2.4h4"/><path d="M6.8 2.4v3.4L3.8 11a1.4 1.4 0 0 0 1.2 2.1h6a1.4 1.4 0 0 0 1.2-2.1L9.2 5.8V2.4"/><path d="M4.8 10h6.4"/></svg>';
+
+function deriveToolKind(title: string, explicit?: string): ToolKind {
+  if (explicit && (TOOL_KINDS as string[]).includes(explicit)) return explicit as ToolKind;
+  const s = String(title || '').toLowerCase();
+  if (/web_search|search|grep|glob|find|query|locate/.test(s)) return 'search';
+  if (/web|fetch|http|browse|url/.test(s)) return 'web';
+  if (/edit|patch|replace|modify|apply_patch/.test(s)) return 'edit';
+  if (/bash|shell|exec|terminal|command|run/.test(s)) return 'bash';
+  if (/write|create|save|append/.test(s)) return 'write';
+  if (/read|open|view|cat|load/.test(s)) return 'read';
+  return 'other';
+}
+
+function parseToolInput(input: string): Record<string, any> | null {
+  if (!input) return null;
+  try {
+    const v = JSON.parse(input);
+    return v && typeof v === 'object' ? (v as Record<string, any>) : null;
+  } catch {
+    return null;
+  }
+}
+
+type DiffLineType = 'add' | 'del' | 'ctx' | 'gap';
+
+interface ParsedDiffLine {
+  type: DiffLineType;
+  lineNo?: string;
+  text: string;
+  gapCount?: number;
+}
+
+function parseFirstLineNumber(value?: string | number | null): number | null {
+  if (value === undefined || value === null || value === '') return null;
+  const s = String(value).trim();
+  if (!s) return null;
+  if (/^\d+$/.test(s)) return Number(s);
+  const colon = /:(\d+)\b/.exec(s);
+  if (colon) return Number(colon[1]);
+  const any = /(\d+)/.exec(s);
+  return any ? Number(any[1]) : null;
+}
+
+function parseToolDiff(diffText: string, fallbackFirstLine?: string): ParsedDiffLine[] {
+  if (typeof diffText !== 'string' || !diffText) return [];
+  const rawLines = diffText.replace(/\r\n?/g, '\n').split('\n');
+  const out: ParsedDiffLine[] = [];
+
+  const fallbackStart = parseFirstLineNumber(fallbackFirstLine);
+  const hasOmpPipe = rawLines.some((l) => /^[+\- ]\s*\d+\s*\|/.test(l));
+  const hasUnified =
+    rawLines.some((l) => /^@@\s*-\d+/.test(l)) ||
+    (rawLines.some((l) => /^---\s/.test(l)) && rawLines.some((l) => /^\+\+\+\s/.test(l)));
+
+  let sawOmp = hasOmpPipe;
+  let unifiedMode = hasUnified;
+  let inHunk = false;
+  let pendingGap = false;
+  let lastType: 'add' | 'del' | 'ctx' | null = null;
+  let lastLineNo: number | null = null;
+  let oldLine: number | null = fallbackStart;
+  let newLine: number | null = fallbackStart;
+
+  const pushGap = (count?: number, allowLeading = false) => {
+    if (out.length === 0 && !allowLeading) return;
+    const n =
+      typeof count === 'number' && Number.isFinite(count) && count > 0 ? Math.round(count) : undefined;
+    const prev = out[out.length - 1];
+    if (prev && prev.type === 'gap') {
+      if (n !== undefined && (prev.gapCount === undefined || n > prev.gapCount)) prev.gapCount = n;
+      return;
+    }
+    out.push({ type: 'gap', text: '', gapCount: n });
+  };
+
+  const comparable = (
+    prev: 'add' | 'del' | 'ctx',
+    cur: 'add' | 'del' | 'ctx'
+  ): boolean => {
+    if (prev === 'ctx' && (cur === 'ctx' || cur === 'del' || cur === 'add')) return true;
+    if (prev === 'del' && (cur === 'del' || cur === 'ctx')) return true;
+    if (prev === 'add' && cur === 'add') return true;
+    return false;
+  };
+
+  const flushPendingGap = (type: 'add' | 'del' | 'ctx', lineNum: number | null) => {
+    if (!pendingGap) return;
+    pendingGap = false;
+    if (lastLineNo !== null && lineNum !== null && lastType && comparable(lastType, type)) {
+      if (lineNum > lastLineNo + 1) pushGap(lineNum - lastLineNo - 1);
+      return;
+    }
+    if (out.length > 0) pushGap();
+  };
+
+  const maybeJumpGap = (type: 'add' | 'del' | 'ctx', lineNum: number | null) => {
+    if (!lastType || lastLineNo === null || lineNum === null) return;
+    if (comparable(lastType, type) && lineNum > lastLineNo + 1) {
+      pushGap(lineNum - lastLineNo - 1);
+    }
+  };
+
+  const pushLine = (
+    type: 'add' | 'del' | 'ctx',
+    lineNo: string | undefined,
+    text: string,
+    lineNum: number | null
+  ) => {
+    out.push({ type, lineNo, text });
+    lastType = type;
+    lastLineNo = lineNum;
+  };
+
+  for (let i = 0; i < rawLines.length; i++) {
+    const line = rawLines[i];
+    if (line === '' && i === rawLines.length - 1) continue;
+
+    // Blank line in omp diff output is a skipped-context marker; in unified/plain diff it is a context line.
+    if (line.trim() === '') {
+      if (sawOmp) {
+        pendingGap = true;
+      } else if (unifiedMode) {
+        if (oldLine !== null) {
+          flushPendingGap('ctx', oldLine);
+          pushLine('ctx', String(oldLine), '', oldLine);
+          oldLine++;
+          if (newLine !== null) newLine++;
+        }
+      } else if (out.length > 0) {
+        const ln = oldLine;
+        flushPendingGap('ctx', ln);
+        pushLine('ctx', ln !== null ? String(ln) : undefined, '', ln);
+        if (oldLine !== null) oldLine++;
+        if (newLine !== null) newLine++;
+      }
+      continue;
+    }
+
+    // Unified diff hunk header: @@ -a,b +c,d @@
+    const hunk = /^@@\s*-(\d+)(?:,(\d+))?\s+\+(\d+)(?:,(\d+))?\s*@@/.exec(line);
+    if (hunk) {
+      const oldStart = Number(hunk[1]);
+      const newStart = Number(hunk[3]);
+      if (out.length > 0) {
+        let gapCount: number | undefined;
+        if (oldLine !== null && oldStart > oldLine) gapCount = oldStart - oldLine;
+        pushGap(gapCount);
+      }
+      unifiedMode = true;
+      sawOmp = false;
+      inHunk = true;
+      pendingGap = false;
+      oldLine = oldStart;
+      newLine = newStart;
+      lastType = null;
+      lastLineNo = null;
+      continue;
+    }
+
+    // Standard diff file headers
+    if (
+      /^(?:diff --git\s|index [0-9a-fA-F]+\.\.|new file mode\s|deleted file mode\s|similarity index\s|rename from\s|rename to\s)/.test(
+        line
+      )
+    ) {
+      inHunk = false;
+      continue;
+    }
+    if (!inHunk && /^(?:---\s|\+\+\+\s)/.test(line)) {
+      if (hasUnified) unifiedMode = true;
+      if (!inHunk && unifiedMode && oldLine === null && newLine === null) {
+        oldLine = fallbackStart ?? 1;
+        newLine = fallbackStart ?? 1;
+      }
+      continue;
+    }
+    if (/^\\ No newline at end of file/.test(line)) continue;
+
+    // Explicit gap marker: ... / … / ··· (optionally with a count)
+    if (/^(?:\.{3,}|…|···)/.test(line)) {
+      const m = /(\d+)/.exec(line);
+      pushGap(m ? Number(m[1]) : undefined, true);
+      pendingGap = false;
+      continue;
+    }
+
+    // omp native diff line: ` 1|text`, `-3|text`, `+3|text`, or `+ 13 | text`
+    let m = /^([+\- ])(\d+)\|(.*)$/.exec(line);
+    if (!m) {
+      m = /^([+\- ])\s*(\d+)\s*\| ?(.*)$/.exec(line);
+    }
+    if (m) {
+      sawOmp = true;
+      unifiedMode = false;
+      inHunk = false;
+      const sign = m[1];
+      const numStr = m[2];
+      const content = m[3];
+      const lineNum = Number(numStr);
+      const type: 'add' | 'del' | 'ctx' = sign === '+' ? 'add' : sign === '-' ? 'del' : 'ctx';
+      if (pendingGap) flushPendingGap(type, lineNum);
+      else maybeJumpGap(type, lineNum);
+      pushLine(type, numStr, content, lineNum);
+      continue;
+    }
+
+    // Unified diff body
+    if (unifiedMode) {
+      inHunk = true;
+      if (line.startsWith('+') || line.startsWith('-') || line.startsWith(' ')) {
+        const sign = line[0];
+        const type: 'add' | 'del' | 'ctx' = sign === '+' ? 'add' : sign === '-' ? 'del' : 'ctx';
+        let lineNo: number | null = null;
+        if (type === 'add') {
+          lineNo = newLine;
+          if (newLine !== null) newLine++;
+        } else if (type === 'del') {
+          lineNo = oldLine;
+          if (oldLine !== null) oldLine++;
+        } else {
+          lineNo = oldLine;
+          if (oldLine !== null) oldLine++;
+          if (newLine !== null) newLine++;
+        }
+        if (pendingGap) flushPendingGap(type, lineNo);
+        else maybeJumpGap(type, lineNo);
+        pushLine(type, lineNo !== null ? String(lineNo) : undefined, line.slice(1), lineNo);
+      }
+      continue;
+    }
+
+    // omp numbered diff without pipe: `+51991 ...`, `-12 ...`, ` 10 ...`
+    m = /^([+\- ])\s*(\d+)[ \t]+(.+)$/.exec(line);
+    if (!m && sawOmp) m = /^([+\- ])\s*(\d+)[ \t]*$/.exec(line);
+    if (m) {
+      sawOmp = true;
+      const sign = m[1];
+      const numStr = m[2];
+      const content = m[3] ?? '';
+      const lineNum = Number(numStr);
+      const type: 'add' | 'del' | 'ctx' = sign === '+' ? 'add' : sign === '-' ? 'del' : 'ctx';
+      if (pendingGap) flushPendingGap(type, lineNum);
+      else maybeJumpGap(type, lineNum);
+      pushLine(type, numStr, content, lineNum);
+      continue;
+    }
+
+    // Plain +/-/space diff lines (with optional fallbackFirstLine numbering)
+    if (line.startsWith('+') || line.startsWith('-') || line.startsWith(' ')) {
+      const sign = line[0];
+      const type: 'add' | 'del' | 'ctx' = sign === '+' ? 'add' : sign === '-' ? 'del' : 'ctx';
+      let lineNo: number | null = null;
+      if (oldLine !== null && newLine !== null) {
+        if (type === 'add') {
+          lineNo = newLine;
+          newLine++;
+        } else if (type === 'del') {
+          lineNo = oldLine;
+          oldLine++;
+        } else {
+          lineNo = oldLine;
+          oldLine++;
+          newLine++;
+        }
+      }
+      if (pendingGap) flushPendingGap(type, lineNo);
+      else maybeJumpGap(type, lineNo);
+      pushLine(type, lineNo !== null ? String(lineNo) : undefined, line.slice(1), lineNo);
+      continue;
+    }
+
+    // Unknown line outside omp format: keep as context only for plain diff-ish text.
+    if (!sawOmp) {
+      const ln = oldLine;
+      if (pendingGap) flushPendingGap('ctx', ln);
+      else maybeJumpGap('ctx', ln);
+      pushLine('ctx', ln !== null ? String(ln) : undefined, line, ln);
+      if (oldLine !== null) oldLine++;
+      if (newLine !== null) newLine++;
+    }
+  }
+
+  return out;
+}
+
+function deriveToolFields(ev: RawEvent, kind: ToolKind) {
+  const raw = parseToolInput(String(ev.input || ''));
+  const pick = (...keys: string[]): unknown => {
+    if (!raw) return undefined;
+    for (const k of keys) {
+      if (raw[k] !== undefined && raw[k] !== null && raw[k] !== '') return raw[k];
+    }
+    return undefined;
+  };
+  let filePath = typeof ev.filePath === 'string' && ev.filePath ? ev.filePath : '';
+  if (!filePath && raw) {
+    const p = pick('filePath', 'file_path', 'path', 'file', 'target', 'filename', 'filepath');
+    if (typeof p === 'string') filePath = p;
+  }
+  const rawLine = ev.firstLine;
+  let firstLine = rawLine !== undefined && rawLine !== null && rawLine !== '' ? String(rawLine) : '';
+  if (!firstLine) {
+    const textFirst = String(ev.text || '').split('\n')[0].trim();
+    if (kind === 'bash') {
+      const cmd = raw ? pick('command', 'cmd', 'script') : undefined;
+      firstLine = typeof cmd === 'string' && cmd ? cmd : textFirst;
+    } else if (kind === 'search' || kind === 'web') {
+      const q = raw ? pick('query', 'pattern', 'q', 'url', 'query_terms', 'pattern_or_query') : undefined;
+      firstLine = typeof q === 'string' && q ? q : textFirst;
+    } else {
+      firstLine = textFirst;
+    }
+  }
+  firstLine = firstLine.replace(/\s+/g, ' ').trim();
+  const addedPick = ev.added !== undefined ? ev.added : raw ? pick('added', 'linesAdded', 'additions') : undefined;
+  const removedPick = ev.removed !== undefined ? ev.removed : raw ? pick('removed', 'linesRemoved', 'deletions') : undefined;
+  let added = typeof addedPick === 'number' && Number.isFinite(addedPick) ? addedPick : undefined;
+  let removed = typeof removedPick === 'number' && Number.isFinite(removedPick) ? removedPick : undefined;
+  let diff = typeof ev.diff === 'string' ? ev.diff : '';
+  if (!diff && raw) {
+    const d = pick('diff');
+    if (typeof d === 'string' && d) diff = d;
+  }
+  if (diff.trim() && (added === undefined || removed === undefined)) {
+    let addCount = 0;
+    let delCount = 0;
+    for (const line of parseToolDiff(diff, firstLine)) {
+      if (line.type === 'add') addCount += 1;
+      else if (line.type === 'del') delCount += 1;
+    }
+    if (added === undefined) added = addCount;
+    if (removed === undefined) removed = delCount;
+  }
+  return { filePath, firstLine, added, removed, diff: diff || undefined };
+}
+
+function buildTelemetry(r: any): string {
+  const u = r.usage && typeof r.usage === 'object' ? r.usage : {};
+  const parts: string[] = [];
+  const ts = Number(r.endedAt || r.updatedAt || 0);
+  if (ts > 0) {
+    const d = new Date(ts);
+    parts.push(`${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`);
+  }
+  const inp = pickNum(u.input, u.inputTokens, u.input_tokens, u.promptTokens, u.prompt_tokens);
+  const out = pickNum(u.output, u.outputTokens, u.output_tokens, u.completionTokens, u.completion_tokens);
+  const cacheRead = pickNum(u.cacheRead, u.cacheReadTokens, u.cache_read_input_tokens, u.cache_read, u.cacheInput);
+  const cacheWrite = pickNum(u.cacheWrite, u.cacheWriteTokens, u.cache_write_input_tokens, u.cache_write, u.cacheCreation);
+  const cacheTotal = (cacheRead ?? 0) + (cacheWrite ?? 0);
+  if (inp !== null) parts.push(`in ${Math.round(inp)}`);
+  if (out !== null) parts.push(`out ${Math.round(out)}`);
+  if (cacheTotal > 0) parts.push(`cache ${formatCompactTokens(cacheTotal)}`);
+  const ttft = pickNum(r.ttftMs, u.ttftMs, u.ttft_ms, r.ttft_ms);
+  if (ttft !== null && ttft > 0) parts.push(`ttft ${ttft >= 1000 ? `${(ttft / 1000).toFixed(1)}s` : `${Math.round(ttft)}ms`}`);
+  const tps = pickNum(r.tokPerSec, r.tokensPerSec, r.tps, u.tokPerSec);
+  if (tps !== null && tps > 0) parts.push(`${tps.toFixed(1)} tok/s`);
+  return parts.join(' · ');
+}
+
+function computeStepsTiming(
+  items: StepItem[],
+  r: any,
+  isLive: boolean,
+  forceRunDuration = false
+): { startedAt: number | null; durationMs: number } {
+  let start = Infinity;
+  let end = -Infinity;
+  for (const it of items) {
+    let s: number | undefined;
+    let e: number | undefined;
+    if (it.kind === 'thinking') {
+      s = it.startedAt ?? it.ts;
+      if (typeof it.durationMs === 'number' && typeof s === 'number') e = s + it.durationMs;
+      else if (it.done) e = it.ts ?? s;
+    } else {
+      s = it.startedAt ?? it.ts;
+      e =
+        typeof it.endedAt === 'number'
+          ? it.endedAt
+          : typeof s === 'number' && typeof it.durationMs === 'number'
+            ? s + it.durationMs
+            : it.ts;
+    }
+    if (typeof s === 'number' && Number.isFinite(s) && s > 0) start = Math.min(start, s);
+    if (typeof e === 'number' && Number.isFinite(e) && e > 0) end = Math.max(end, e);
+  }
+  const startedAt = Number.isFinite(start) ? start : null;
+  let durationMs = 0;
+  if (Number.isFinite(start) && Number.isFinite(end) && end >= start) durationMs = end - start;
+  if (!isLive && forceRunDuration && typeof r.durationMs === 'number' && r.durationMs > 0) {
+    durationMs = r.durationMs;
+  }
+  if (!isLive && !durationMs && typeof r.durationMs === 'number' && r.durationMs > 0) {
+    durationMs = r.durationMs;
+  }
+  return { startedAt, durationMs };
+}
+
 function buildDetailSegments(r: any, rawEvents: RawEvent[]): RenderSegment[] {
   const isLive = r.status === 'running' || r.status === 'queued';
   const segments: RenderSegment[] = [];
 
-  // Pass 1: Normalize events chronologically (including multi-turn `user` messages & legacy unmerged tool results)
-  const normalized: Array<
-    | { kind: 'user'; key: string; text: string }
-    | { kind: 'thinking'; key: string; text: string }
-    | { kind: 'tool'; key: string; title: string; summary: string; input: string; result: string; isError: boolean; running: boolean }
-    | { kind: 'text'; key: string; text: string }
-  > = [];
+  type NormUser = { kind: 'user'; key: string; text: string };
+  type NormThinking = {
+    kind: 'thinking';
+    key: string;
+    text: string;
+    ts?: number;
+    startedAt?: number;
+    durationMs?: number;
+    done: boolean;
+  };
+  type NormTool = NormalizedToolStep;
+  type NormText = { kind: 'text'; key: string; text: string };
+  type NormModel = { kind: 'model'; key: string; title: string; text: string; from?: string; to?: string; fallback?: boolean; reason?: string };
+  type NormRetry = { kind: 'retry'; key: string; status: string; attempt?: number; maxAttempts?: number; text: string };
+  type Norm = NormUser | NormThinking | NormTool | NormText | NormModel | NormRetry;
 
+  const normalized: Norm[] = [];
   const hasExplicitUser = rawEvents.some((e) => e && e.kind === 'user');
   if (!hasExplicitUser && r.task) {
     normalized.push({ kind: 'user', key: 'user-initial', text: String(r.task) });
@@ -887,73 +1575,201 @@ function buildDetailSegments(r: any, rawEvents: RawEvent[]): RenderSegment[] {
     if (ev.kind === 'user') {
       const txt = String(ev.text || '').trim();
       if (txt) normalized.push({ kind: 'user', key: `user-${evKey}`, text: txt });
-    } else if (ev.kind === 'thinking') {
-      const txt = String(ev.text || '');
-      if (!txt.trim()) continue;
+      continue;
+    }
+
+    if (ev.kind === 'thinking') {
+      const rawText = String(ev.text || '');
       const prev = normalized[normalized.length - 1];
-      if (prev && prev.kind === 'thinking') {
-        prev.text += txt;
-      } else {
-        normalized.push({ kind: 'thinking', key: `think-${evKey}`, text: txt });
+      const canMerge =
+        prev &&
+        prev.kind === 'thinking' &&
+        !prev.done &&
+        (ev.id && prev.key === `think-${ev.id}` ? true : ev.done !== true);
+      if (canMerge && prev && prev.kind === 'thinking') {
+        if (rawText) {
+          if (!prev.text) prev.text = rawText;
+          else if (rawText === prev.text) {
+            /* same snapshot */
+          } else if (rawText.length > prev.text.length && rawText.startsWith(prev.text)) prev.text = rawText;
+          else if (prev.text.endsWith(rawText)) {
+            /* duplicate chunk */
+          } else prev.text += rawText;
+        }
+        if (typeof ev.startedAt === 'number' && ev.startedAt > 0 && !prev.startedAt) prev.startedAt = ev.startedAt;
+        if (typeof ev.ts === 'number' && ev.ts > 0) prev.ts = Math.max(prev.ts || 0, ev.ts);
+        if (typeof ev.durationMs === 'number' && ev.durationMs >= 0) prev.durationMs = ev.durationMs;
+        if (typeof ev.done === 'boolean') prev.done = ev.done;
+        continue;
       }
-    } else if (ev.kind === 'tool') {
+      if (!rawText.trim() && typeof ev.durationMs !== 'number' && ev.done !== true) continue;
+      normalized.push({
+        kind: 'thinking',
+        key: `think-${evKey}`,
+        text: rawText,
+        ts: ev.ts,
+        startedAt: ev.startedAt ?? ev.ts,
+        durationMs: ev.durationMs,
+        done: Boolean(ev.done),
+      });
+      continue;
+    }
+
+    if (ev.kind === 'tool') {
+      const callId = ev.callId ? String(ev.callId) : '';
+      const key = `tool-${callId || evKey}`;
+      const title = ev.title || 'tool';
+      const toolKind = deriveToolKind(title, ev.toolKind);
+      const fields = deriveToolFields(ev, toolKind);
+      const resultStr = typeof ev.result === 'string' ? ev.result : '';
+      const statusRunning = ev.running === true || ev.status === 'running';
       const hasResult = typeof ev.result === 'string';
       normalized.push({
         kind: 'tool',
-        key: `tool-${ev.callId || evKey}`,
-        title: ev.title || 'tool',
-        summary: String(ev.text || '').split('\n')[0].trim(),
-        input: String(ev.input || ev.text || ''),
-        result: hasResult ? String(ev.result) : '',
+        key,
+        callId,
+        title,
+        summary: fields.firstLine || String(ev.text || '').split('\n')[0].trim(),
+        input: typeof ev.input === 'string' ? ev.input : '',
+        result: resultStr,
         isError: Boolean(ev.isError),
-        running: ev.status === 'running' && !hasResult && isLive,
+        running: statusRunning && !hasResult && isLive,
+        toolKind,
+        filePath: fields.filePath,
+        firstLine: fields.firstLine,
+        added: fields.added,
+        removed: fields.removed,
+        diff: fields.diff,
+        durationMs: typeof ev.durationMs === 'number' ? ev.durationMs : undefined,
+        startedAt: typeof ev.startedAt === 'number' ? ev.startedAt : undefined,
+        endedAt: typeof ev.endedAt === 'number' ? ev.endedAt : undefined,
+        ts: typeof ev.ts === 'number' ? ev.ts : undefined,
       });
-    } else if (ev.kind === 'tool_result' || ev.kind === 'tool_error') {
+      continue;
+    }
+
+    if (ev.kind === 'tool_result' || ev.kind === 'tool_error') {
       let merged = false;
       for (let j = normalized.length - 1; j >= 0; j--) {
         const cand = normalized[j];
-        if (cand.kind === 'tool' && !cand.result && (!ev.title || cand.title === ev.title)) {
-          cand.result = String(ev.text || '');
-          cand.isError = ev.kind === 'tool_error';
-          cand.running = false;
-          merged = true;
-          break;
+        if (cand.kind !== 'tool') continue;
+        if (cand.result) continue;
+        if (ev.callId && cand.callId && ev.callId !== cand.callId) continue;
+        if (!ev.callId && ev.title && cand.title !== ev.title) continue;
+        cand.result = String(ev.text || '');
+        cand.isError = ev.kind === 'tool_error';
+        cand.running = false;
+        if (typeof ev.added === 'number' && Number.isFinite(ev.added)) cand.added = ev.added;
+        if (typeof ev.removed === 'number' && Number.isFinite(ev.removed)) cand.removed = ev.removed;
+        if (typeof ev.diff === 'string' && ev.diff.trim()) cand.diff = ev.diff;
+        if (ev.filePath && !cand.filePath) cand.filePath = String(ev.filePath);
+        if (ev.firstLine !== undefined && ev.firstLine !== null && !cand.firstLine) {
+          cand.firstLine = String(ev.firstLine);
         }
+        if (ev.toolKind && cand.toolKind === 'other') cand.toolKind = deriveToolKind(cand.title, ev.toolKind);
+        if (cand.diff && (cand.added === undefined || cand.removed === undefined)) {
+          let addCount = 0;
+          let delCount = 0;
+          for (const line of parseToolDiff(cand.diff, cand.firstLine)) {
+            if (line.type === 'add') addCount += 1;
+            else if (line.type === 'del') delCount += 1;
+          }
+          if (cand.added === undefined) cand.added = addCount;
+          if (cand.removed === undefined) cand.removed = delCount;
+        }
+        if (typeof ev.durationMs === 'number' && cand.durationMs === undefined) cand.durationMs = ev.durationMs;
+        if (typeof ev.startedAt === 'number' && cand.startedAt === undefined) cand.startedAt = ev.startedAt;
+        if (typeof ev.endedAt === 'number') cand.endedAt = ev.endedAt;
+        if (typeof ev.ts === 'number') cand.ts = ev.ts;
+        merged = true;
+        break;
       }
       if (!merged && ev.text) {
+        const title = ev.title || 'tool';
+        const toolKind = deriveToolKind(title);
         normalized.push({
           kind: 'tool',
           key: `tool-legacy-${evKey}`,
-          title: ev.title || 'tool',
-          summary: String(ev.text).split('\n')[0].slice(0, 80),
+          title,
+          summary: String(ev.text).split('\n')[0].slice(0, 120),
           input: '',
           result: String(ev.text),
           isError: ev.kind === 'tool_error',
           running: false,
+          toolKind,
+          filePath: '',
+          firstLine: String(ev.text).split('\n')[0].trim(),
+          added: typeof ev.added === 'number' && Number.isFinite(ev.added) ? ev.added : undefined,
+          removed: typeof ev.removed === 'number' && Number.isFinite(ev.removed) ? ev.removed : undefined,
+          diff: typeof ev.diff === 'string' ? ev.diff : undefined,
+          durationMs: typeof ev.durationMs === 'number' ? ev.durationMs : undefined,
+          startedAt: typeof ev.startedAt === 'number' ? ev.startedAt : undefined,
+          endedAt: typeof ev.endedAt === 'number' ? ev.endedAt : undefined,
+          ts: ev.ts,
         });
       }
-    } else if (ev.kind === 'text') {
-      const txt = String(ev.text || '');
-      if (!txt) continue;
+      continue;
+    }
+
+    if (ev.kind === 'text') {
+      const rawText = String(ev.text || '');
+      if (!rawText) continue;
       const prev = normalized[normalized.length - 1];
       if (prev && prev.kind === 'text') {
-        prev.text += txt;
+        if (rawText.length > prev.text.length && rawText.startsWith(prev.text)) prev.text = rawText;
+        else if (prev.text.endsWith(rawText)) {
+          /* duplicate chunk */
+        } else if (rawText === prev.text) {
+          /* same snapshot */
+        } else prev.text += rawText;
       } else {
-        normalized.push({ kind: 'text', key: `text-${evKey}`, text: txt });
+        normalized.push({ kind: 'text', key: `text-${evKey}`, text: rawText });
       }
+      continue;
+    }
+
+    if (ev.kind === 'model') {
+      normalized.push({
+        kind: 'model',
+        key: `model-${evKey}`,
+        title: ev.title || 'Model',
+        text: String(ev.text || ''),
+        from: typeof ev.from === 'string' ? ev.from : undefined,
+        to: typeof ev.to === 'string' ? ev.to : undefined,
+        fallback: typeof ev.fallback === 'boolean' ? ev.fallback : undefined,
+        reason: typeof ev.reason === 'string' ? ev.reason : undefined,
+      });
+      continue;
+    }
+
+    if (ev.kind === 'retry') {
+      normalized.push({
+        kind: 'retry',
+        key: `retry-${evKey}`,
+        status: ev.status || 'retrying',
+        attempt: typeof ev.attempt === 'number' ? ev.attempt : undefined,
+        maxAttempts: typeof ev.maxAttempts === 'number' ? ev.maxAttempts : undefined,
+        text: String(ev.text || ''),
+      });
+      continue;
     }
   }
 
-  // Pass 2: Group consecutive thinking/tool items between user/assistant turns
-  let stepGroupIdx = 0;
-  let assistantIdx = 0;
-  let pendingSteps: StepItem[] = [];
-
-  const flushSteps = (isTailLive: boolean) => {
-    if (pendingSteps.length === 0) return;
-    const key = `steps-${stepGroupIdx++}`;
-    segments.push({ key, kind: 'steps', items: pendingSteps, isLive: isTailLive });
-    pendingSteps = [];
+  // Pass 2: Group adjacent thinking/tools into stages, keep other events in order
+  let pending: StepItem[] = [];
+  const flushSteps = (live: boolean) => {
+    if (pending.length === 0) return;
+    const firstKey = pending[0].key;
+    const timing = computeStepsTiming(pending, r, live, false);
+    segments.push({
+      key: `steps-${firstKey}`,
+      kind: 'steps',
+      items: pending,
+      isLive: live,
+      startedAt: timing.startedAt,
+      durationMs: timing.durationMs,
+    });
+    pending = [];
   };
 
   for (let i = 0; i < normalized.length; i++) {
@@ -963,37 +1779,40 @@ function buildDetailSegments(r: any, rawEvents: RawEvent[]): RenderSegment[] {
       flushSteps(false);
       segments.push({ key: item.key, kind: 'user', text: item.text });
     } else if (item.kind === 'thinking') {
-      pendingSteps.push({
-        key: item.key,
+      pending.push({
         kind: 'thinking',
+        key: item.key,
         text: item.text,
-        streaming: isLive && isLast,
+        streaming: isLive && !item.done && isLast,
+        startedAt: item.startedAt,
+        durationMs: item.durationMs,
+        done: item.done,
+        ts: item.ts,
       });
     } else if (item.kind === 'tool') {
-      pendingSteps.push({
-        key: item.key,
-        kind: 'tool',
-        title: item.title,
-        summary: item.summary,
-        input: item.input,
-        result: item.result,
-        isError: item.isError,
-        running: item.running,
-      });
+      pending.push({ ...item, running: item.running && isLive });
+    } else if (item.kind === 'model') {
+      flushSteps(false);
+      segments.push({ key: item.key, kind: 'model', title: item.title, text: item.text, from: item.from, to: item.to, fallback: item.fallback, reason: item.reason });
+    } else if (item.kind === 'retry') {
+      flushSteps(false);
+      segments.push({ key: item.key, kind: 'retry', status: item.status, attempt: item.attempt, maxAttempts: item.maxAttempts, text: item.text });
     } else if (item.kind === 'text') {
       flushSteps(false);
       segments.push({
-        key: `assistant-${assistantIdx++}`,
+        key: `assistant-${item.key}`,
         kind: 'assistant',
         text: item.text,
         isStreaming: isLive && isLast,
+        telemetry: null,
       });
     }
   }
   flushSteps(isLive);
 
-  // Fallback for latest turn final answer when completed and not yet present after last user message
+  // Ensure completed final answer is represented even if no text event exists
   if (!isLive && r.answer) {
+    const answer = String(r.answer);
     let lastUserIdx = -1;
     for (let i = segments.length - 1; i >= 0; i--) {
       if (segments[i].kind === 'user') {
@@ -1001,19 +1820,50 @@ function buildDetailSegments(r: any, rawEvents: RawEvent[]): RenderSegment[] {
         break;
       }
     }
-    const lastSeg = segments[segments.length - 1];
-    if (lastSeg && lastSeg.kind === 'assistant' && segments.length - 1 > lastUserIdx) {
-      if (r.answer.length > lastSeg.text.length) {
-        lastSeg.text = r.answer;
+    let lastAssistantIdx = -1;
+    for (let i = segments.length - 1; i > lastUserIdx; i--) {
+      if (segments[i].kind === 'assistant') {
+        lastAssistantIdx = i;
+        break;
       }
-      lastSeg.isStreaming = false;
+    }
+    if (lastAssistantIdx >= 0) {
+      const segA = segments[lastAssistantIdx] as AssistantSegment;
+      if (answer.length > segA.text.length) segA.text = answer;
+      segA.isStreaming = false;
     } else {
       segments.push({
         key: `assistant-final-${lastUserIdx}`,
         kind: 'assistant',
-        text: String(r.answer),
+        text: answer,
         isStreaming: false,
+        telemetry: null,
       });
+    }
+  }
+
+  // Stage duration fallback when there's a single stage and run-level duration exists
+  const stepsSegs = segments.filter((s): s is Extract<RenderSegment, { kind: 'steps' }> => s.kind === 'steps');
+  if (!isLive && stepsSegs.length === 1) {
+    const segS = stepsSegs[0];
+    if (typeof r.durationMs === 'number' && r.durationMs > 0) {
+      segS.durationMs = r.durationMs;
+    }
+  }
+
+  // Telemetry footer under the final assistant reply
+  if (!isLive) {
+    const telemetry = buildTelemetry(r);
+    if (telemetry) {
+      let lastAssistant: AssistantSegment | null = null;
+      for (let i = segments.length - 1; i >= 0; i--) {
+        const s = segments[i];
+        if (s.kind === 'assistant') {
+          lastAssistant = s;
+          break;
+        }
+      }
+      if (lastAssistant) lastAssistant.telemetry = telemetry;
     }
   }
 
@@ -1024,6 +1874,48 @@ function buildDetailSegments(r: any, rawEvents: RawEvent[]): RenderSegment[] {
   return segments;
 }
 
+function itemSignature(item: StepItem): string {
+  if (item.kind === 'thinking') {
+    const tail = item.text.slice(-24);
+    return `t:${item.key}:${item.streaming ? 1 : 0}:${item.done ? 1 : 0}:${item.startedAt ?? ''}:${item.durationMs ?? ''}:${item.text.length}:${tail}`;
+  }
+  return [
+    'c',
+    item.key,
+    item.toolKind,
+    item.running ? 1 : 0,
+    item.isError ? 1 : 0,
+    item.title,
+    item.summary,
+    item.filePath,
+    item.firstLine,
+    item.added ?? '',
+    item.removed ?? '',
+    item.durationMs ?? '',
+    item.startedAt ?? '',
+    item.endedAt ?? '',
+    item.input.length,
+    item.result.length,
+    item.result.slice(-24),
+    item.diff ? `${item.diff.length}:${item.diff.slice(-24)}` : '',
+  ].join(':');
+}
+
+function segmentSignature(seg: RenderSegment): string {
+  if (seg.kind === 'user') return `u:${seg.key}:${seg.text.length}:${seg.text.slice(-24)}`;
+  if (seg.kind === 'error') return `e:${seg.key}:${seg.text.length}:${seg.text.slice(-24)}`;
+  if (seg.kind === 'assistant') {
+    return `a:${seg.key}:${seg.isStreaming ? 1 : 0}:${seg.telemetry || ''}:${seg.text.length}:${seg.text.slice(-24)}`;
+  }
+  if (seg.kind === 'model') {
+    return `m:${seg.key}:${seg.title}:${seg.from || ''}>${seg.to || ''}:${seg.fallback === false ? '0' : '1'}:${seg.text}`;
+  }
+  if (seg.kind === 'retry') {
+    return `r:${seg.key}:${seg.status}:${seg.attempt ?? ''}/${seg.maxAttempts ?? ''}:${seg.text}`;
+  }
+  return `s:${seg.key}:${seg.isLive ? 1 : 0}:${seg.durationMs}:${seg.items.map(itemSignature).join('|')}`;
+}
+
 function bindDetailsPref(det: HTMLDetailsElement, key: string, defaultOpen: boolean) {
   const pref = userDetailsPref.has(key) ? userDetailsPref.get(key)! : defaultOpen;
   det.open = pref;
@@ -1032,45 +1924,292 @@ function bindDetailsPref(det: HTMLDetailsElement, key: string, defaultOpen: bool
   });
 }
 
-function buildStepItemEl(item: StepItem): HTMLDetailsElement {
-  const L = t();
-  if (item.kind === 'thinking') {
-    const det = document.createElement('details');
-    det.className = `msg-thinking${item.streaming ? ' is-streaming' : ''}`;
-    det.dataset.stepKey = item.key;
-    bindDetailsPref(det, item.key, item.streaming);
+async function copyText(text: string, btn: HTMLElement) {
+  try {
+    await navigator.clipboard.writeText(text);
+    const prevTitle = btn.title;
+    btn.title = t().copiedShort;
+    btn.classList.add('is-copied');
+    window.setTimeout(() => {
+      btn.title = prevTitle || t().copy;
+      btn.classList.remove('is-copied');
+    }, 1400);
+  } catch {
+    /* clipboard unavailable */
+  }
+}
 
-    const sum = document.createElement('summary');
-    const lbl = document.createElement('span');
-    lbl.textContent = item.streaming ? L.thinkingLive : L.thinkingLabel;
-    const caret = document.createElement('span');
-    caret.className = 'disclosure-caret';
-    sum.append(lbl, caret);
+function updateUserToggle(wrap: HTMLElement) {
+  const btn = wrap.querySelector<HTMLButtonElement>('.msg-user-toggle');
+  if (!btn) return;
+  const expanded = wrap.classList.contains('is-expanded');
+  btn.textContent = expanded ? t().showLess : t().showMore;
+}
 
+function measureUserFold(wrap: HTMLElement) {
+  const bubble = wrap.querySelector<HTMLElement>('.msg-user-bubble');
+  if (!bubble) return;
+  const key = wrap.dataset.userKey || '';
+  const tall = bubble.scrollHeight > 164;
+  wrap.classList.toggle('has-overflow', tall);
+  if (!tall) {
+    wrap.classList.remove('is-collapsed', 'is-expanded');
+    userFoldPref.delete(key);
+  } else {
+    const expanded = userFoldPref.get(key) === true;
+    wrap.classList.toggle('is-expanded', expanded);
+    wrap.classList.toggle('is-collapsed', !expanded);
+  }
+  updateUserToggle(wrap);
+}
+
+function toggleUserFold(wrap: HTMLElement) {
+  const key = wrap.dataset.userKey || '';
+  const expanded = !wrap.classList.contains('is-expanded');
+  userFoldPref.set(key, expanded);
+  wrap.classList.toggle('is-expanded', expanded);
+  wrap.classList.toggle('is-collapsed', !expanded);
+  updateUserToggle(wrap);
+}
+
+function applyUserEl(el: HTMLElement, seg: Extract<RenderSegment, { kind: 'user' }>) {
+  el.className = 'msg-user';
+  el.classList.remove('has-overflow', 'is-collapsed', 'is-expanded');
+  el.dataset.userKey = seg.key;
+  let bubble = el.querySelector<HTMLElement>(':scope > .msg-user-bubble');
+  if (!bubble) {
+    bubble = document.createElement('div');
+    bubble.className = 'msg-user-bubble';
+    const fade = document.createElement('div');
+    fade.className = 'msg-user-fade';
+    fade.setAttribute('aria-hidden', 'true');
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'msg-user-toggle';
+    btn.onclick = () => toggleUserFold(el);
+    el.append(bubble, fade, btn);
+  }
+  if (renderedMarkdownMap.get(bubble) !== seg.text) {
+    renderMarkdownInto(bubble, seg.text);
+    renderedMarkdownMap.set(bubble, seg.text);
+  }
+  requestAnimationFrame(() => measureUserFold(el));
+}
+
+function applyAssistantEl(el: HTMLElement, seg: AssistantSegment) {
+  el.className = `msg-assistant${seg.isStreaming ? ' is-streaming' : ''}`;
+  let body = el.querySelector<HTMLElement>(':scope > .assistant-body');
+  if (!body) {
+    body = document.createElement('div');
+    body.className = 'assistant-body';
+    el.prepend(body);
+  }
+  if (renderedMarkdownMap.get(body) !== seg.text) {
+    renderMarkdownInto(body, seg.text);
+    renderedMarkdownMap.set(body, seg.text);
+  }
+  let tel = el.querySelector<HTMLElement>(':scope > .assistant-telemetry');
+  if (seg.telemetry) {
+    if (!tel) {
+      tel = document.createElement('div');
+      tel.className = 'assistant-telemetry';
+      el.appendChild(tel);
+    }
+    tel.textContent = seg.telemetry;
+  } else if (tel) {
+    tel.remove();
+  }
+}
+
+function applyThinkingEl(el: HTMLElement, item: NormalizedThinkingStep, force = false) {
+  const sig = itemSignature(item);
+  if (!force && el.dataset.itemSig === sig) return;
+  el.className = `timeline-item msg-thinking${item.streaming ? ' is-streaming' : ''}`;
+  el.dataset.stepKey = item.key;
+  el.dataset.rawText = item.text;
+  el.dataset.itemSig = sig;
+
+  let marker = el.querySelector<HTMLElement>(':scope > .thinking-marker');
+  let main = el.querySelector<HTMLElement>(':scope > .thinking-main');
+  if (!marker || !main) {
+    marker = document.createElement('span');
+    marker.className = 'tl-marker thinking-marker';
+    marker.innerHTML = ICON_BRAIN;
+    main = document.createElement('div');
+    main.className = 'thinking-main';
+    const head = document.createElement('div');
+    head.className = 'thinking-head';
+    const label = document.createElement('span');
+    label.className = 'thinking-label';
+    const copy = document.createElement('button');
+    copy.type = 'button';
+    copy.className = 'copy-mini';
+    copy.innerHTML = ICON_COPY;
+    copy.onclick = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      void copyText(el.dataset.rawText || '', copy);
+    };
+    head.append(label, copy);
     const body = document.createElement('div');
-    body.className = `msg-thinking-body${item.streaming ? ' is-streaming' : ''}`;
-    body.textContent = item.text;
-
-    det.append(sum, body);
-    return det;
+    body.className = 'msg-thinking-body';
+    main.append(head, body);
+    el.replaceChildren(marker, main);
   }
 
-  // Tool call card (input + output unified into one row)
-  const det = document.createElement('details');
-  det.className = `msg-tool${item.isError ? ' is-error' : ''}${item.running ? ' is-running' : ''}`;
+  const label = el.querySelector<HTMLElement>('.thinking-label');
+  if (label) {
+    if (item.streaming) {
+      const start = Number(item.startedAt || item.ts || Date.now());
+      label.dataset.liveStart = String(start);
+      label.textContent = t().thinkingElapsed(String(Math.max(0, (Date.now() - start) / 1000).toFixed(1)));
+    } else {
+      delete label.dataset.liveStart;
+      const dur = typeof item.durationMs === 'number' && item.durationMs > 0 ? ` · ${fmtDur(item.durationMs)}` : '';
+      label.textContent = `${t().thoughtLabel}${dur}`;
+    }
+  }
+
+  const body = el.querySelector<HTMLElement>('.msg-thinking-body');
+  if (body) {
+    body.classList.toggle('is-streaming', item.streaming);
+    if (renderedMarkdownMap.get(body) !== item.text) {
+      renderMarkdownInto(body, item.text);
+      renderedMarkdownMap.set(body, item.text);
+    }
+  }
+
+  const copy = el.querySelector<HTMLButtonElement>('.copy-mini');
+  if (copy) {
+    copy.title = t().copy;
+    copy.setAttribute('aria-label', t().copy);
+  }
+}
+
+function toolDisplayName(item: NormalizedToolStep): string {
+  if (item.toolKind === 'other' && item.title) return item.title;
+  return t().toolNames[item.toolKind] || item.title || 'Tool';
+}
+
+function toolTargetText(item: NormalizedToolStep): string {
+  if (item.toolKind === 'edit' || item.toolKind === 'write' || item.toolKind === 'read') {
+    if (item.filePath) {
+      return item.firstLine ? `${item.filePath}:${item.firstLine}` : item.filePath;
+    }
+    return item.firstLine || item.summary || '';
+  }
+  return item.firstLine || item.summary || '';
+}
+
+function toolBadgeHtml(item: NormalizedToolStep): string {
+  const p = item.filePath || '';
+  if (!p) return '';
+  if (/\.json$/i.test(p)) return '<span class="tool-badge" title="JSON">{}</span>';
+  if (/\.(test|spec)\./i.test(p) || /\.(test|spec)\.[^.]+$/i.test(p)) {
+    return `<span class="tool-badge" title="Test">${ICON_FLASK}</span>`;
+  }
+  return '';
+}
+
+function renderToolDiffHtml(item: NormalizedToolStep, parsed: ParsedDiffLine[], expanded: boolean): string {
+  const total = parsed.length;
+  const limit = 10;
+  const hasMore = total > limit;
+  const moreCount = Math.max(0, total - limit);
+  let maxDigits = 0;
+  for (const line of parsed) {
+    if (line.lineNo && line.lineNo.length > maxDigits) maxDigits = line.lineNo.length;
+  }
+  const lnWidth = `${Math.max(2, maxDigits)}ch`;
+  const rows = parsed
+    .map((line) => {
+      if (line.type === 'gap') {
+        const label = line.gapCount && line.gapCount > 0 ? t().diffUnchanged(line.gapCount) : '···';
+        return `<div class="diff-gap">${esc(label)}</div>`;
+      }
+      const sign = line.type === 'add' ? '+' : line.type === 'del' ? '-' : '';
+      const rowClass =
+        line.type === 'add' ? ' diff-row-add' : line.type === 'del' ? ' diff-row-del' : ' diff-row-ctx';
+      return `<div class="diff-line${rowClass}"><span class="diff-ln">${esc(line.lineNo ?? '')}</span><span class="diff-sign">${esc(sign)}</span><span class="diff-code">${esc(line.text)}</span></div>`;
+    })
+    .join('');
+  const wrapClass = hasMore && expanded ? 'tool-diff-wrap is-expanded' : 'tool-diff-wrap';
+  const moreBtn = hasMore
+    ? `<button type="button" class="diff-more-btn">${esc(expanded ? t().showLess : t().diffMoreLines(moreCount))}</button>`
+    : '';
+  return `<div class="${wrapClass}" data-diff-key="${esc(item.key)}"><div class="tool-diff-panel" style="--diff-ln-ch:${lnWidth}"><div class="diff-scroll"><div class="diff-lines">${rows}</div></div>${hasMore ? '<div class="diff-fade" aria-hidden="true"></div>' : ''}</div>${moreBtn}</div>`;
+}
+
+function applyToolEl(det: HTMLDetailsElement, item: NormalizedToolStep, force = false) {
+  const sig = itemSignature(item);
+  if (!force && det.dataset.itemSig === sig) return;
+  det.dataset.itemSig = sig;
+  det.className = `timeline-item msg-tool${item.isError ? ' is-error' : ''}${item.running ? ' is-running' : ''}`;
   det.dataset.stepKey = item.key;
-  bindDetailsPref(det, item.key, false);
+
+  const hasDiff =
+    (item.toolKind === 'edit' || item.toolKind === 'write') &&
+    typeof item.diff === 'string' &&
+    item.diff.trim().length > 0;
+  const parsedDiff = hasDiff ? parseToolDiff(item.diff || '', item.firstLine || undefined) : [];
+  const showDiff = hasDiff && parsedDiff.length > 0;
+  if (showDiff && !userDetailsPref.has(item.key)) det.open = true;
 
   const sum = document.createElement('summary');
+  sum.className = 'tool-row';
+
+  const marker = document.createElement('span');
+  marker.className = 'tl-marker tool-marker';
+  marker.innerHTML = TOOL_ICONS[item.toolKind] || TOOL_ICONS.other;
+
   const verb = document.createElement('span');
   verb.className = 'tool-verb';
-  verb.textContent = item.title;
-  const target = document.createElement('span');
-  target.className = 'tool-target';
-  target.textContent = item.summary;
-  const caret = document.createElement('span');
-  caret.className = 'disclosure-caret';
-  sum.append(verb, target, caret);
+  verb.textContent = toolDisplayName(item);
+  sum.append(marker, verb);
+
+  const added = typeof item.added === 'number' && item.added > 0 ? item.added : 0;
+  const removed = typeof item.removed === 'number' && item.removed > 0 ? item.removed : 0;
+  if (added || removed) {
+    const diff = document.createElement('span');
+    diff.className = 'tool-diff';
+    if (added) {
+      const a = document.createElement('span');
+      a.className = 'diff-add';
+      a.textContent = `+${added}`;
+      diff.appendChild(a);
+    }
+    if (removed) {
+      const d = document.createElement('span');
+      d.className = 'diff-del';
+      d.textContent = `-${removed}`;
+      diff.appendChild(d);
+    }
+    sum.appendChild(diff);
+  }
+
+  const badgeHtml = toolBadgeHtml(item);
+  if (badgeHtml) {
+    const badge = document.createElement('span');
+    badge.className = 'tool-badge';
+    badge.innerHTML = badgeHtml;
+    sum.appendChild(badge);
+  }
+
+  const targetText = toolTargetText(item);
+  if (targetText) {
+    const target = document.createElement('span');
+    target.className = 'tool-target';
+    target.textContent = targetText;
+    target.title = targetText;
+    sum.appendChild(target);
+  }
+
+  if (typeof item.durationMs === 'number' && item.durationMs > 0) {
+    const dur = document.createElement('span');
+    dur.className = 'tool-dur';
+    dur.textContent = fmtStageDuration(item.durationMs);
+    sum.appendChild(dur);
+  }
 
   if (item.isError) {
     const st = document.createElement('span');
@@ -1078,185 +2217,325 @@ function buildStepItemEl(item: StepItem): HTMLDetailsElement {
     st.textContent = '✕';
     sum.appendChild(st);
   }
-
-  det.appendChild(sum);
-
-  if (item.input || item.result) {
-    const body = document.createElement('div');
-    body.className = 'msg-tool-body';
-    const box = document.createElement('div');
-    box.className = 'tool-box';
-
-    if (item.input && item.input !== '{}') {
-      const hIn = document.createElement('div');
-      hIn.className = 'tool-box-head';
-      hIn.textContent = L.toolInput;
-      const preIn = document.createElement('pre');
-      preIn.className = 'msg-tool-pre';
-      preIn.textContent = item.input;
-      box.append(hIn, preIn);
-    }
-    if (item.result) {
-      const hOut = document.createElement('div');
-      hOut.className = 'tool-box-head';
-      hOut.textContent = L.toolOutput;
-      const preOut = document.createElement('pre');
-      preOut.className = 'msg-tool-pre';
-      preOut.textContent = item.result;
-      box.append(hOut, preOut);
-    }
-    body.appendChild(box);
-    det.appendChild(body);
+  if (item.running) {
+    const st = document.createElement('span');
+    st.className = 'tool-state tool-running';
+    st.textContent = '…';
+    sum.appendChild(st);
   }
 
-  return det;
-}
+  const caret = document.createElement('span');
+  caret.className = 'tool-caret';
+  caret.setAttribute('aria-hidden', 'true');
+  caret.textContent = '▸';
+  sum.appendChild(caret);
 
-function updateStepItemEl(det: HTMLDetailsElement, item: StepItem) {
-  const L = t();
-  if (item.kind === 'thinking') {
-    det.className = `msg-thinking${item.streaming ? ' is-streaming' : ''}`;
-    const lbl = det.querySelector<HTMLElement>('summary > span:first-child');
-    if (lbl) lbl.textContent = item.streaming ? L.thinkingLive : L.thinkingLabel;
-    const body = det.querySelector<HTMLElement>('.msg-thinking-body');
-    if (body) {
-      body.className = `msg-thinking-body${item.streaming ? ' is-streaming' : ''}`;
-      if (body.textContent !== item.text) {
-        const atBottom = body.scrollHeight - body.scrollTop - body.clientHeight < 30;
-        body.textContent = item.text;
-        if (atBottom) body.scrollTop = body.scrollHeight;
-      }
-    }
+  const oldSummary = det.querySelector<HTMLElement>(':scope > summary');
+  if (oldSummary) oldSummary.replaceWith(sum);
+  else det.prepend(sum);
+
+  const oldBody = det.querySelector<HTMLElement>(':scope > .msg-tool-body');
+  const hasInput = Boolean(item.input && item.input !== '{}');
+  const hasResult = Boolean(item.result);
+  if (!showDiff && !hasInput && !hasResult) {
+    oldBody?.remove();
     return;
   }
 
-  // Update tool row in place without disturbing open state
-  det.className = `msg-tool${item.isError ? ' is-error' : ''}${item.running ? ' is-running' : ''}`;
-  const target = det.querySelector<HTMLElement>('.tool-target');
-  if (target && target.textContent !== item.summary) target.textContent = item.summary;
-
-  const summaryEl = det.querySelector<HTMLElement>(':scope > summary');
-  if (summaryEl) {
-    const errMark = summaryEl.querySelector('.tool-state.is-err');
-    if (item.isError && !errMark) {
-      const st = document.createElement('span');
-      st.className = 'tool-state is-err';
-      st.textContent = '✕';
-      summaryEl.appendChild(st);
-    } else if (!item.isError && errMark) {
-      errMark.remove();
+  const body = document.createElement('div');
+  body.className = 'msg-tool-body';
+  if (showDiff) {
+    const host = document.createElement('div');
+    host.className = 'tool-diff-host';
+    host.innerHTML = renderToolDiffHtml(item, parsedDiff, diffExpandPref.get(item.key) === true);
+    body.appendChild(host);
+    const wrap = host.querySelector<HTMLElement>('.tool-diff-wrap');
+    const btn = host.querySelector<HTMLButtonElement>('.diff-more-btn');
+    if (wrap && btn && parsedDiff.length > 10) {
+      const moreCount = parsedDiff.length - 10;
+      btn.onclick = (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const next = !wrap.classList.contains('is-expanded');
+        diffExpandPref.set(item.key, next);
+        wrap.classList.toggle('is-expanded', next);
+        btn.textContent = next ? t().showLess : t().diffMoreLines(moreCount);
+      };
     }
   }
+  if (hasInput) {
+    const io = document.createElement('div');
+    io.className = 'tool-io';
+    const head = document.createElement('div');
+    head.className = 'tool-io-head';
+    head.textContent = t().toolInput;
+    const pre = document.createElement('pre');
+    pre.className = 'msg-tool-pre';
+    pre.textContent = item.input;
+    io.append(head, pre);
+    body.appendChild(io);
+  }
+  if (hasResult) {
+    const io = document.createElement('div');
+    io.className = `tool-io${item.isError ? ' is-err' : ''}`;
+    const head = document.createElement('div');
+    head.className = 'tool-io-head';
+    head.textContent = t().toolOutput;
+    const pre = document.createElement('pre');
+    pre.className = 'msg-tool-pre';
+    pre.textContent = item.result;
+    io.append(head, pre);
+    body.appendChild(io);
+  }
+  if (oldBody) oldBody.replaceWith(body);
+  else det.appendChild(body);
+}
 
-  const existingResultPre = det.querySelectorAll<HTMLElement>('.msg-tool-pre');
-  const lastPre = existingResultPre[existingResultPre.length - 1];
-  const needsRebuildBody =
-    Boolean(item.result) && (!lastPre || lastPre.textContent !== item.result);
-  if (needsRebuildBody) {
-    det.querySelector('.msg-tool-body')?.remove();
-    const fresh = buildStepItemEl(item);
-    const freshBody = fresh.querySelector('.msg-tool-body');
-    if (freshBody) det.appendChild(freshBody);
+function buildStepItemEl(item: StepItem): HTMLElement {
+  if (item.kind === 'thinking') {
+    const el = document.createElement('div');
+    applyThinkingEl(el, item, true);
+    return el;
+  }
+  const det = document.createElement('details');
+  det.className = 'timeline-item msg-tool';
+  const hasInlineDiff =
+    Boolean(item.diff && item.diff.trim()) && (item.toolKind === 'edit' || item.toolKind === 'write');
+  bindDetailsPref(det, item.key, hasInlineDiff);
+  applyToolEl(det, item, true);
+  return det;
+}
+
+function updateStepItemEl(el: HTMLElement, item: StepItem) {
+  if (item.kind === 'thinking') {
+    applyThinkingEl(el, item);
+  } else if (el instanceof HTMLDetailsElement) {
+    applyToolEl(el, item);
   }
 }
 
-function createSegmentEl(seg: RenderSegment): HTMLElement {
+function updateStepsHead(det: HTMLDetailsElement, seg: Extract<RenderSegment, { kind: 'steps' }>) {
+  det.classList.toggle('is-live', seg.isLive);
+  const title = det.querySelector<HTMLElement>('.step-group-title');
+  if (title) {
+    title.textContent = seg.isLive ? t().workingTitle : t().workedFor(fmtStageDuration(seg.durationMs));
+  }
+  const diffEl = det.querySelector<HTMLElement>('.step-diff');
+  if (diffEl) {
+    let added = 0;
+    let removed = 0;
+    for (const it of seg.items) {
+      if (it.kind === 'tool') {
+        if (typeof it.added === 'number' && it.added > 0) added += it.added;
+        if (typeof it.removed === 'number' && it.removed > 0) removed += it.removed;
+      }
+    }
+    diffEl.textContent = '';
+    if (added) {
+      const a = document.createElement('span');
+      a.className = 'diff-add';
+      a.textContent = `+${added}`;
+      diffEl.appendChild(a);
+    }
+    if (removed) {
+      const d = document.createElement('span');
+      d.className = 'diff-del';
+      d.textContent = `-${removed}`;
+      diffEl.appendChild(d);
+    }
+  }
+  const strip = det.querySelector<HTMLElement>('.step-type-strip');
+  if (strip) {
+    const kinds: string[] = [];
+    const seen = new Set<string>();
+    for (const it of seg.items) {
+      const k = it.kind === 'thinking' ? 'thinking' : it.toolKind || 'other';
+      if (!seen.has(k)) {
+        seen.add(k);
+        kinds.push(k);
+      }
+    }
+    const toolCount = seg.items.filter((it) => it.kind === 'tool').length;
+    const count = toolCount > 0 ? toolCount : seg.items.length;
+    const summaryTitle = t().stepsSummary(toolCount, seg.items.length);
+    strip.innerHTML = '';
+    for (const k of kinds) {
+      const icon = document.createElement('span');
+      icon.className = 'type-icon';
+      icon.title = k === 'thinking' ? t().toolThinking : t().toolNames[k as ToolKind] || k;
+      icon.innerHTML = k === 'thinking' ? ICON_BRAIN : TOOL_ICONS[k as ToolKind] || TOOL_ICONS.other;
+      strip.appendChild(icon);
+    }
+    const countEl = document.createElement('span');
+    countEl.className = 'type-count';
+    countEl.textContent = `+${count}`;
+    countEl.title = summaryTitle;
+    strip.appendChild(countEl);
+  }
+}
+
+function applyStepsGroup(det: HTMLDetailsElement, seg: Extract<RenderSegment, { kind: 'steps' }>) {
+  det.dataset.stepKey = seg.key;
+  updateStepsHead(det, seg);
+
+  const body = det.querySelector<HTMLElement>(':scope > .step-group-body');
+  if (!body) return;
+
+  // Stable-key child reconciliation: reuse, update in place, remove stale, keep order
+  const existing = new Map<string, HTMLElement>();
+  body.querySelectorAll<HTMLElement>(':scope > [data-step-key]').forEach((node) => {
+    if (node.dataset.stepKey) existing.set(node.dataset.stepKey, node);
+  });
+  const nextKeys = new Set(seg.items.map((it) => it.key));
+  for (const [k, node] of existing) {
+    if (!nextKeys.has(k)) {
+      node.remove();
+      existing.delete(k);
+    }
+  }
+  for (let i = 0; i < seg.items.length; i++) {
+    const item = seg.items[i];
+    let node = existing.get(item.key);
+    if (!node) {
+      node = buildStepItemEl(item);
+      existing.set(item.key, node);
+    } else {
+      updateStepItemEl(node, item);
+    }
+    const cur = body.children[i] || null;
+    if (node !== cur) body.insertBefore(node, cur);
+  }
+}
+
+function stepSegmentSignature(seg: Extract<RenderSegment, { kind: 'steps' }>): string {
+  return segmentSignature(seg);
+}
+
+function applyStepsHeadOnly(det: HTMLDetailsElement, seg: Extract<RenderSegment, { kind: 'steps' }>) {
+  updateStepsHead(det, seg);
+}
+
+function applyModelPill(el: HTMLElement, seg: Extract<RenderSegment, { kind: 'model' }>) {
+  el.className = 'event-pill';
+  el.dataset.segKey = seg.key;
+  let label = '';
+  if (seg.from || seg.to) {
+    const from = shortModel(seg.from || '?');
+    const to = shortModel(seg.to || seg.from || '?');
+    if (seg.fallback === false) {
+      label = `${t().modelSwitch} · ${from} → ${to}`;
+    } else {
+      label = `Fallback · ${from} → ${to}`;
+    }
+  } else {
+    label = [seg.title, seg.text].filter(Boolean).join(' · ') || 'Model';
+  }
+  const l1 = document.createElement('span');
+  l1.className = 'event-pill-line';
+  const body = document.createElement('span');
+  body.className = 'event-pill-body';
+  body.textContent = `↻ ${label}`;
+  if (seg.reason) body.title = seg.reason;
+  const l2 = document.createElement('span');
+  l2.className = 'event-pill-line';
+  el.replaceChildren(l1, body, l2);
+}
+
+function retryFootnoteText(seg: Extract<RenderSegment, { kind: 'retry' }>): string {
   const L = t();
+  const status = seg.status || 'retrying';
+  if (status === 'retrying') return L.retrying(seg.attempt ?? 1, seg.maxAttempts ?? 0);
+  if (status === 'recovered') return L.recovered(seg.attempt ?? 1);
+  if (status === 'failed') return L.retryFailed(seg.attempt ?? 0);
+  return seg.text || status;
+}
+
+function applyRetryFootnote(el: HTMLElement, seg: Extract<RenderSegment, { kind: 'retry' }>) {
+  el.className = 'retry-footnote';
+  el.dataset.segKey = seg.key;
+  const arrow = document.createElement('span');
+  arrow.className = 'retry-arrow';
+  arrow.textContent = '↻';
+  const txt = document.createElement('span');
+  txt.className = 'retry-text';
+  txt.textContent = retryFootnoteText(seg);
+  if (seg.text) txt.title = seg.text;
+  el.replaceChildren(arrow, txt);
+}
+
+function createSegmentEl(seg: RenderSegment): HTMLElement {
   if (seg.kind === 'user') {
     const div = document.createElement('div');
-    div.className = 'msg-user';
-    div.textContent = seg.text;
+    applyUserEl(div, seg);
     return div;
   }
-
   if (seg.kind === 'error') {
     const div = document.createElement('div');
     div.className = 'msg-error';
     div.textContent = seg.text;
     return div;
   }
-
   if (seg.kind === 'assistant') {
     const div = document.createElement('div');
-    div.className = `msg-assistant${seg.isStreaming ? ' is-streaming' : ''}`;
-    renderMarkdownInto(div, seg.text);
+    applyAssistantEl(div, seg);
     return div;
   }
-
+  if (seg.kind === 'model') {
+    const div = document.createElement('div');
+    applyModelPill(div, seg);
+    return div;
+  }
+  if (seg.kind === 'retry') {
+    const div = document.createElement('div');
+    applyRetryFootnote(div, seg);
+    return div;
+  }
   // Step group
   const det = document.createElement('details');
   det.className = 'step-group';
-  bindDetailsPref(det, seg.key, seg.isLive);
-
+  bindDetailsPref(det, seg.key, true);
   const sum = document.createElement('summary');
-  const title = document.createElement('span');
-  title.className = 'step-group-title';
-  const toolCount = seg.items.filter((i) => i.kind === 'tool').length;
-  const count = Math.max(toolCount, seg.items.length);
-  title.textContent = seg.isLive ? L.stepsLive(count) : L.stepsLabel(count);
-  const caret = document.createElement('span');
-  caret.className = 'disclosure-caret';
-  sum.append(title, caret);
-
+  sum.className = 'step-head';
+  sum.innerHTML = `
+    <div class="step-head-line">
+      <span class="step-group-title"></span>
+      <span class="step-diff"></span>
+      <span class="step-caret" aria-hidden="true">▸</span>
+    </div>
+    <div class="step-type-strip"></div>
+  `;
   const body = document.createElement('div');
   body.className = 'step-group-body';
-  for (const item of seg.items) {
-    body.appendChild(buildStepItemEl(item));
-  }
   det.append(sum, body);
+  applyStepsGroup(det, seg);
   return det;
 }
 
 function patchSegmentEl(el: HTMLElement, seg: RenderSegment) {
-  const L = t();
+  if (seg.kind === 'user') {
+    applyUserEl(el, seg);
+    return;
+  }
   if (seg.kind === 'assistant') {
-    el.className = `msg-assistant${seg.isStreaming ? ' is-streaming' : ''}`;
-    renderMarkdownInto(el, seg.text);
+    applyAssistantEl(el, seg);
     return;
   }
   if (seg.kind === 'error') {
+    el.className = 'msg-error';
     if (el.textContent !== seg.text) el.textContent = seg.text;
     return;
   }
-  if (seg.kind === 'steps') {
-    const det = el as HTMLDetailsElement;
-    if (!userDetailsPref.has(seg.key)) {
-      det.open = seg.isLive;
-    }
-    const title = det.querySelector<HTMLElement>('.step-group-title');
-    const toolCount = seg.items.filter((i) => i.kind === 'tool').length;
-    const count = Math.max(toolCount, seg.items.length);
-    if (title) title.textContent = seg.isLive ? L.stepsLive(count) : L.stepsLabel(count);
-
-    const body = det.querySelector<HTMLElement>('.step-group-body');
-    if (!body) return;
-
-    const existing = new Map<string, HTMLDetailsElement>();
-    body.querySelectorAll<HTMLDetailsElement>(':scope > details[data-step-key]').forEach((child) => {
-      if (child.dataset.stepKey) existing.set(child.dataset.stepKey, child);
-    });
-
-    for (const item of seg.items) {
-      const node = existing.get(item.key);
-      if (node) {
-        updateStepItemEl(node, item);
-      } else {
-        body.appendChild(buildStepItemEl(item));
-      }
-    }
+  if (seg.kind === 'model') {
+    applyModelPill(el, seg);
+    return;
   }
-}
-
-function segmentSignature(seg: RenderSegment): string {
-  if (seg.kind === 'user' || seg.kind === 'error') return `${seg.kind}:${seg.key}:${seg.text.length}`;
-  if (seg.kind === 'assistant') return `a:${seg.key}:${seg.isStreaming ? 1 : 0}:${seg.text.length}:${seg.text.slice(-24)}`;
-  return `s:${seg.key}:${seg.isLive ? 1 : 0}:${seg.items
-    .map((it) =>
-      it.kind === 'thinking'
-        ? `t:${it.key}:${it.streaming ? 1 : 0}:${it.text.length}`
-        : `c:${it.key}:${it.running ? 1 : 0}:${it.isError ? 1 : 0}:${it.result.length}`
-    )
-    .join('|')}`;
+  if (seg.kind === 'retry') {
+    applyRetryFootnote(el, seg);
+    return;
+  }
+  if (seg.kind === 'steps' && el instanceof HTMLDetailsElement) {
+    applyStepsGroup(el, seg);
+  }
 }
 
 function renderDetailIncremental(r: any, events: RawEvent[]) {
@@ -1265,6 +2544,7 @@ function renderDetailIncremental(r: any, events: RawEvent[]) {
   const fullSig = `${r.id}|${r.status}|${segments.map(segmentSignature).join('||')}`;
 
   if (lastDetailRunId === r.id && fullSig === lastDetailSig) {
+    syncLiveTimer();
     return; // Exact match: zero DOM writes, preserves text selection & scroll
   }
 
@@ -1275,6 +2555,8 @@ function renderDetailIncremental(r: any, events: RawEvent[]) {
     msgBox.textContent = '';
     segmentElMap.clear();
     userDetailsPref.clear();
+    userFoldPref.clear();
+    diffExpandPref.clear();
     lastRenderedSegments = [];
     lastDetailRunId = r.id;
   }
@@ -1312,6 +2594,57 @@ function renderDetailIncremental(r: any, events: RawEvent[]) {
   if (isNewRun || nearBottom) {
     msgBox.scrollTop = msgBox.scrollHeight;
   }
+  syncLiveTimer();
+}
+
+// ---------- Live timers (100ms) ----------
+
+function isDetailLive(): boolean {
+  return Boolean(currentDetailRun && (currentDetailRun.status === 'running' || currentDetailRun.status === 'queued'));
+}
+
+function updateLiveTimers() {
+  const r = currentDetailRun;
+  const live = isDetailLive();
+  const workLine = document.getElementById('detail-work-line');
+  const workText = document.getElementById('detail-work-text');
+  if (workLine && workText) {
+    workLine.hidden = !live;
+    if (live && r) {
+      const started = Number(r.startedAt || 0);
+      const queuedNoStart = r.status === 'queued' && !started;
+      const start = started > 0 ? started : Number(r.createdAt || Date.now());
+      const sec = Math.max(0, (Date.now() - start) / 1000).toFixed(1);
+      workText.textContent = t().workLine(sec, queuedNoStart);
+    }
+  }
+  document.querySelectorAll<HTMLElement>('#detail-messages [data-live-start]').forEach((el) => {
+    const start = Number(el.dataset.liveStart || 0);
+    if (!start) return;
+    const sec = Math.max(0, (Date.now() - start) / 1000).toFixed(1);
+    el.textContent = t().thinkingElapsed(sec);
+  });
+}
+
+function syncLiveTimer() {
+  const detailVisible = Boolean(
+    selectedRunId && activeTab === 'agents' && !$('agent-detail-view').hidden
+  );
+  const need = isDetailLive() && detailVisible && !document.hidden;
+  if (need) {
+    if (liveTimer === null) {
+      liveTimer = window.setInterval(updateLiveTimers, 100);
+    }
+    updateLiveTimers();
+  } else {
+    if (liveTimer !== null) {
+      clearInterval(liveTimer);
+      liveTimer = null;
+    }
+    const workLine = document.getElementById('detail-work-line');
+    if (workLine) workLine.hidden = !isDetailLive();
+    if (isDetailLive()) updateLiveTimers();
+  }
 }
 
 function showListView() {
@@ -1319,20 +2652,41 @@ function showListView() {
   currentDetailRun = null;
   lastDetailRunId = null;
   lastDetailSig = '';
+  lastRenderedSegments = [];
+  segmentElMap.clear();
+  const hint = document.getElementById('detail-composer-hint');
+  if (hint) {
+    hint.classList.remove('is-err');
+    hint.textContent = '';
+  }
   document.querySelector('.detail-header')?.classList.remove('is-live');
   $('main-topbar').hidden = false;
   $('agents-list-view').hidden = false;
   $('agent-detail-view').hidden = true;
+  const workLine = document.getElementById('detail-work-line');
+  if (workLine) workLine.hidden = true;
+  syncLiveTimer();
   scheduleNextPoll();
 }
 
 async function openDetail(runId: string) {
   selectedRunId = runId;
   detailPollTick = 0;
+  $('detail-messages').textContent = '';
+  segmentElMap.clear();
+  lastRenderedSegments = [];
+  lastDetailRunId = null;
+  lastDetailSig = '';
+  const hint = document.getElementById('detail-composer-hint');
+  if (hint) {
+    hint.classList.remove('is-err');
+    hint.textContent = '';
+  }
   $('main-topbar').hidden = true;
   $('agents-list-view').hidden = true;
   $('agent-detail-view').hidden = false;
   await refreshDetail();
+  syncLiveTimer();
   scheduleNextPoll();
 }
 
@@ -1350,12 +2704,18 @@ async function refreshDetail() {
     $('detail-status-dot').className = `status-dot ${statusClass(r.status)}`;
     document.querySelector('.detail-header')?.classList.toggle('is-live', isLive);
     $('detail-title').textContent = r.task;
-    const meta = [shortModel(r.model), r.thinking ? `${r.thinking}` : null, fmtDur(r.durationMs)].filter(Boolean).join(' · ');
-    $('detail-meta').textContent = meta;
+    const detailModelHtml = modelWithFallbackHtml(r);
+    const detailDurText = isLive ? '' : fmtDur(r.durationMs);
+    $('detail-meta').innerHTML = [detailModelHtml, detailDurText ? esc(detailDurText) : '']
+      .filter(Boolean)
+      .join(' · ');
 
-    $('detail-stop-btn').hidden = !isLive;
-    $<HTMLButtonElement>('followup-send-btn').disabled = isLive;
-    $<HTMLTextAreaElement>('followup-input').placeholder = isLive ? t().followupBusy : t().followupPlaceholder;
+    const stopBtn = $('detail-stop-btn');
+    stopBtn.hidden = !isLive;
+    stopBtn.title = t().stop;
+    stopBtn.setAttribute('aria-label', t().stop);
+    $<HTMLButtonElement>('followup-send-btn').hidden = isLive;
+    $<HTMLTextAreaElement>('followup-input').placeholder = t().followupPlaceholder;
 
     const resumeBtn = $('detail-resume-btn');
     if (r.sessionId) {
@@ -1363,13 +2723,12 @@ async function refreshDetail() {
       resumeBtn.dataset.cmd = `omp --resume ${r.sessionId}`;
     } else {
       resumeBtn.hidden = true;
+      delete resumeBtn.dataset.cmd;
     }
 
-    $('detail-composer-hint').textContent = r.sessionId
-      ? `${shortModel(r.model)} · ${r.permissionMode} · #${r.sessionId.slice(0, 8)}`
-      : `${shortModel(r.model)} · ${r.permissionMode}`;
-
+    renderDetailMetaLine(r);
     renderDetailIncremental(r, detail.events || []);
+    syncLiveTimer();
   } catch (err: any) {
     showInlineError(err?.message || String(err));
   }
@@ -1433,7 +2792,7 @@ async function pollTick(detailOnly = false) {
         }
       }
     }
-    if (selectedRunId) {
+    if (selectedRunId && activeTab === 'agents' && !$('agent-detail-view').hidden) {
       await refreshDetail();
     }
   } catch {
@@ -1453,6 +2812,8 @@ function scheduleNextPoll() {
 
   const detailActive = Boolean(
     selectedRunId &&
+      activeTab === 'agents' &&
+      !$('agent-detail-view').hidden &&
       currentDetailRun &&
       (currentDetailRun.status === 'running' || currentDetailRun.status === 'queued')
   );
@@ -1477,7 +2838,8 @@ function switchTab(tab: 'agents' | 'settings') {
   $('tab-settings').setAttribute('aria-selected', String(tab === 'settings'));
   $('view-agents').hidden = tab !== 'agents';
   $('view-settings').hidden = tab !== 'settings';
-  if (tab === 'settings') $('main-topbar').hidden = false;
+  $('main-topbar').hidden = tab === 'agents' && Boolean(selectedRunId) && !$('agent-detail-view').hidden;
+  syncLiveTimer();
   scheduleNextPoll();
 }
 
@@ -1489,12 +2851,14 @@ $('tab-settings').onclick = () => switchTab('settings');
 $('lang-toggle').onclick = () => {
   lang = lang === 'zh' ? 'en' : 'zh';
   applyLabels();
+  // Force a full detail rebuild so timeline labels re-render in the new locale
+  lastDetailRunId = null;
   lastDetailSig = '';
   if (selectedRunId) void refreshDetail();
 };
 
 $('refresh-btn').onclick = () => void refreshAll(true);
-$('mini-quota-refresh').onclick = () => void refreshAll(true);
+$('quota-summary').onclick = () => void refreshAll(true);
 $('quota-refresh-btn').onclick = () => void refreshAll(true);
 
 $('new-run-toggle').onclick = () => {
@@ -1555,10 +2919,16 @@ $('detail-back-btn').onclick = () => {
 $('detail-refresh-btn').onclick = () => void refreshDetail();
 
 $('detail-stop-btn').onclick = async () => {
-  if (!selectedRunId) return;
-  await callTool('omp_ui_run_stop', { run_id: selectedRunId });
-  await refreshDetail();
-  await pollTick(false);
+  const runId = selectedRunId;
+  if (!runId) return;
+  try {
+    await callTool('omp_ui_run_stop', { run_id: runId });
+  } catch (err: unknown) {
+    if (selectedRunId === runId) showInlineError(err instanceof Error ? err.message : String(err));
+  } finally {
+    await refreshDetail();
+    await pollTick(false);
+  }
 };
 
 $('detail-resume-btn').onclick = async () => {
@@ -1594,6 +2964,7 @@ async function submitFollowup() {
       session_id: currentDetailRun.sessionId || undefined,
     });
     input.value = '';
+    document.getElementById('detail-composer-hint')?.classList.remove('is-err');
     await refreshDetail();
     scheduleNextPoll();
   } catch (err: any) {
@@ -1665,10 +3036,18 @@ $('reset-btn').onclick = async () => {
 };
 
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden) void pollTick(false);
-  else if (pollTimer !== null) {
-    clearTimeout(pollTimer);
-    pollTimer = null;
+  if (!document.hidden) {
+    void pollTick(false);
+    syncLiveTimer();
+  } else {
+    if (pollTimer !== null) {
+      clearTimeout(pollTimer);
+      pollTimer = null;
+    }
+    if (liveTimer !== null) {
+      clearInterval(liveTimer);
+      liveTimer = null;
+    }
   }
 });
 
@@ -1676,6 +3055,7 @@ document.addEventListener('visibilitychange', () => {
 app.onhostcontextchanged = (ctx) => {
   if (ctx.theme) applyDocumentTheme(ctx.theme);
   if (ctx.styles?.variables) applyHostStyleVariables(ctx.styles.variables);
+  void applyHostThemeWallpaper(ctx?.theme);
 };
 
 app.ontoolresult = (result) => {
@@ -1689,11 +3069,13 @@ async function boot() {
   const ctx = app.getHostContext();
   if (ctx?.theme) applyDocumentTheme(ctx.theme);
   if (ctx?.styles?.variables) applyHostStyleVariables(ctx.styles.variables);
+  void applyHostThemeWallpaper(ctx?.theme);
   await refreshAll(false);
 }
 
 window.addEventListener('beforeunload', () => {
   if (pollTimer !== null) clearTimeout(pollTimer);
+  if (liveTimer !== null) clearInterval(liveTimer);
 });
 
 void boot();

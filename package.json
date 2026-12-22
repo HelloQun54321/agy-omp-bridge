@@ -14,7 +14,7 @@
     "setup": "node install.mjs",
     "uninstall-bridge": "node uninstall.mjs",
     "selftest": "node selftest.mjs",
-    "check": "node --check omp-mcp.mjs && node --check install.mjs && node --check uninstall.mjs && node --check selftest.mjs && node --check lib/constants.mjs && node --check lib/omp-bin.mjs && node --check lib/settings.mjs && node --check lib/catalog.mjs && node --check lib/ocgo-quota.mjs && node --check lib/run-store.mjs && node --check lib/omp-runner.mjs && node --check scripts/build-ui.mjs",
+    "check": "node --check omp-mcp.mjs && node --check install.mjs && node --check uninstall.mjs && node --check selftest.mjs && node --check lib/constants.mjs && node --check lib/omp-bin.mjs && node --check lib/settings.mjs && node --check lib/catalog.mjs && node --check lib/ocgo-quota.mjs && node --check lib/agy-theme.mjs && node --check lib/run-store.mjs && node --check lib/omp-runner.mjs && node --check scripts/build-ui.mjs",
     "build:ui": "node scripts/build-ui.mjs"
   },
   "devDependencies": {
