@@ -16,7 +16,7 @@
 
 <p align="center">
   <a href="./LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/License-MIT-yellow.svg" /></a>
-  <img alt="Node.js >= 22.5" src="https://img.shields.io/badge/Node.js-%E2%89%A5%2022.5-3C873A?logo=node.js&logoColor=white" />
+  <img alt="Node.js 22.5+" src="https://img.shields.io/badge/Node.js-%E2%89%A5%2022.5-3C873A?logo=node.js&amp;logoColor=white" />
   <img alt="Zero runtime dependencies" src="https://img.shields.io/badge/Zero%20Runtime%20Deps-0-brightgreen" />
   <img alt="MCP App" src="https://img.shields.io/badge/MCP-App-6E56CF" />
   <img alt="oh-my-pi worker" src="https://img.shields.io/badge/worker-oh--my--pi-FF9E44" />
