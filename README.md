@@ -192,7 +192,7 @@ See [AGENTS.md](./AGENTS.md) for architecture boundaries and maintenance rules.
 
 ## Credits & Acknowledgments
 
-- **[agy-dsh-bridge](./THIRD-PARTY-NOTICES.md)** (MIT, Copyright (c) 2026 agy-dsh-bridge contributors) — the sidebar MCP App UI skeleton (`ui-src/*`) was inspired by and adapted from `agy-dsh-bridge`. Quota tracking is now implemented natively from `omp usage --json --redact` and is not derived from `agy-dsh-bridge`. Its MIT license is preserved in full in [THIRD-PARTY-NOTICES.md](./THIRD-PARTY-NOTICES.md).
+- **[agy-dsh-bridge](./THIRD-PARTY-NOTICES.md)** (MIT, Copyright (c) 2026 agy-dsh-bridge contributors) — the sidebar MCP App UI skeleton (`ui-src/*`) was inspired by and adapted from `agy-dsh-bridge`. Its MIT license is preserved in full in [THIRD-PARTY-NOTICES.md](./THIRD-PARTY-NOTICES.md).
 - **oh-my-pi (`omp`)** — the local headless coding agent that performs the actual model execution. This repository invokes `omp` as an external CLI and does not bundle its source code.
 - **Tern** ([github.com/stencil-hq/tern](https://github.com/stencil-hq/tern), MIT) — inspiration for the timeline and inline-diff visual aesthetics and for external terminal handoff naming. This project is unofficial and has no affiliation with, sponsorship from, or endorsement by Tern; no Tern source code or assets are included in this repository.
 - **MCP Apps SDK & bundled front-end dependencies** — `@modelcontextprotocol/ext-apps`, `zod`, and their transitive dependencies are bundled into `ui/panel.html`; their notices and licenses are recorded in [THIRD-PARTY-NOTICES.md](./THIRD-PARTY-NOTICES.md).

@@ -192,7 +192,7 @@ npm run uninstall-bridge  # 移除已安装的插件目录
 
 ## 致谢与开源声明
 
-- **[agy-dsh-bridge](./THIRD-PARTY-NOTICES.md)**（MIT，Copyright (c) 2026 agy-dsh-bridge contributors）——本项目的侧栏 MCP App UI 骨架（`ui-src/*`）受其启发并基于其改写。额度跟踪现已完全改由原生 `omp usage --json --redact` 实现，不再源自 `agy-dsh-bridge`。其 MIT 许可全文与原始版权声明已完整保留在 [THIRD-PARTY-NOTICES.md](./THIRD-PARTY-NOTICES.md) 中。
+- **[agy-dsh-bridge](./THIRD-PARTY-NOTICES.md)**（MIT，Copyright (c) 2026 agy-dsh-bridge contributors）——本项目的侧栏 MCP App UI 骨架（`ui-src/*`）受其启发并基于其改写。其 MIT 许可全文与原始版权声明已完整保留在 [THIRD-PARTY-NOTICES.md](./THIRD-PARTY-NOTICES.md) 中。
 - **oh-my-pi（`omp`）**——执行实际模型推理的本地无头 coding agent。本仓库仅通过外部 CLI 调用 `omp`，不打包其源码。
 - **Tern**（[github.com/stencil-hq/tern](https://github.com/stencil-hq/tern)，MIT）——时间轴与行内 Diff 视觉美学以及外部终端接管命名的灵感来源。本项目为独立非官方项目，与 Tern 无隶属、赞助或背书关系；本仓库不包含 Tern 的任何源码或素材。
 - **MCP Apps SDK 与打包的前端依赖**——`@modelcontextprotocol/ext-apps`、`zod` 及其传递依赖被打包进 `ui/panel.html`，其许可与声明记录在 [THIRD-PARTY-NOTICES.md](./THIRD-PARTY-NOTICES.md) 中。

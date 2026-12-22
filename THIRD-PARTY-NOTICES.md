@@ -4,7 +4,7 @@
 
 ## 1. agy-dsh-bridge (MIT)
 
-The sidebar MCP App UI skeleton (`ui-src/*`) in this project was inspired by and adapted from `agy-dsh-bridge`. Provider quota tracking is implemented natively from `omp usage --json --redact` and is not derived from `agy-dsh-bridge`.
+The sidebar MCP App UI skeleton (`ui-src/*`) in this project was inspired by and adapted from `agy-dsh-bridge`.
 
 - Project: `agy-dsh-bridge`
 - License: MIT
