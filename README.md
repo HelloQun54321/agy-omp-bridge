@@ -27,12 +27,12 @@
 ## Why `agy-omp-bridge`?
 
 - **Works with any `omp` provider, zero duplicate keys** — Authenticate once in `omp` (`omp login`, env vars, or `~/.omp/agent/models.yml`) for Anthropic Claude, OpenAI Codex, GitHub Copilot, OpenCode Go, DeepSeek, Gemini, OpenRouter, or local Ollama. The bridge auto-discovers your models, roles, and supported subscription quotas without ever storing API keys.
-- **Unified concurrency pool** — `omp_run`, `omp_run_parallel`, `omp_start`, and sidebar-launched runs share one global slot pool (default `16`) with automatic queueing, wait/cancel controls, and full process-tree cleanup.
-- **Borderless timeline & inline diffs** — Watch workers live in the Antigravity sidebar with streaming italic Markdown thinking blocks, elapsed timers, aggregated tool-icon strips, native red/green inline diffs, and per-run telemetry (`in / out / cache / ttft / tok/s`).
-- **Live steering & `/btw` side questions** — Runs natively on `omp --mode rpc`: redirect a running worker with a live `steer` interjection, or ask a Tern-style borderless `/btw` side question that never interrupts or pollutes the main session.
-- **Live fallback awareness** — If `omp` automatically falls back to another model mid-run (e.g., rate limit or region error), the sidebar updates the active model in real time with a `fallback` tag and an inline model-switch pill.
-- **Native theme & wallpaper sync** — Reads your active Antigravity theme plugin locally at runtime (including wallpapers as CSP-safe `data:` URIs) so the sidebar blends seamlessly into your workspace.
-- **Prompt-cache friendly & zero runtime deps** — Spawns your local `omp` binary directly over stdio without modifying `omp` internals or rewriting request prefixes. Uses only Node.js built-ins (including `node:sqlite`); the installed plugin needs no `node_modules`.
+- **Native `omp --mode rpc` with live `steer` & `/btw`** — Runs workers over `omp --mode rpc` with short idle keepalive (default 2 min). Redirect a running worker mid-flight with `steer`, or ask Tern-style borderless `/btw` side questions (from either the sidebar or the main model) reusing live context and prompt cache without interrupting or polluting the main session.
+- **Non-blocking batch dispatch & auto-wakeup** — `omp_run`, `omp_run_parallel`, batch `omp_start`, and sidebar runs share one global concurrency pool (default `16`). Pair `omp_start` with `wait-run.mjs` in a background terminal to keep Antigravity chat unlocked at zero idle tokens and wake the lead model automatically on completion.
+- **Borderless timeline, inline diffs & smart titles** — Watch workers live in the sidebar with streaming italic Markdown thinking, elapsed timers, aggregated tool strips, red/green inline diffs, per-run telemetry (`in / out / cache / ttft / tok/s`), and async lightweight-model conversation titles.
+- **Resilient execution & live fallback awareness** — Tracks real-time model fallbacks with a `fallback` tag and switch pill; on timeout or interruption, preserves the latest streaming partial output, recent steps, and an actionable `session_id` resume hint.
+- **One-click Tern takeover & theme sync** — Open any session directly in [Tern](https://github.com/stencil-hq/tern) (new tab or window, falling back to a 3-layer system clipboard copy). Locally syncs your active Antigravity theme and wallpaper into the sidebar as CSP-safe `data:` URIs.
+- **Prompt-cache friendly & zero runtime deps** — Drives your local `omp` binary directly over stdio without modifying `omp` internals or rewriting request prefixes. Uses only Node.js built-ins (including `node:sqlite`); the installed plugin needs no `node_modules`.
 
 ---
 
@@ -86,14 +86,14 @@ Open **OMP Bridge → Settings** to control:
 | `workspace-write` | Read/search + edit, write, bash, and todo in the workspace. |
 | `full` | Inherits `omp`'s default tool set and configured MCP servers. |
 
-- **Allow caller overrides** *(default: off)* — keeps your sidebar Settings strictly enforced unless you explicitly allow the calling model to override `model`, `thinking`, `permission_mode`, or `tools`.
-- **Auto-generated titles** — lightweight-model titles for runs, optionally following a dedicated title model.
+- **Allow caller overrides** *(default: off)* — keeps your sidebar Settings strictly enforced unless you explicitly allow the calling model to override `model`, `thinking`, `permission_mode`, `tools`, or `timeout`.
+- **Auto-generated titles** *(default: on)* — asynchronously names each new run using a lightweight `omp` role (`tiny` → `commit` → `smol`) or a dedicated title model you choose.
 - **Concurrency, timeouts, and Extensions / Skills / Rules** — saved to `~/.omp/agent/agy-omp-bridge.json`.
 
 ### 3. Delegate from Chat — or launch with 0 AGY tokens
 
-- **From Antigravity chat:** Ask Antigravity to offload research, coding, or review tasks to `omp` (single, parallel, or background).
-- **From the OMP Bridge sidebar:** Click **+ New** to send prompts straight to `omp` without spending any Antigravity tokens. Watch live progress, inspect inline red/green diffs, send follow-ups in the same session, stop runaway jobs, or take over the current session in Tern with one click (auto-copies `omp --resume <session_id>` when Tern isn't detected; `TERN_BIN` overrides the path).
+- **From Antigravity chat:** Offload research, coding, or review to `omp` (sync `omp_run` / `omp_run_parallel`, or non-blocking `omp_start` + `wait-run.mjs` for long jobs). While a job is running, Antigravity can redirect it with `omp_steer` or query its context cleanly with `omp_btw`.
+- **From the OMP Bridge sidebar:** Click **+ New** to send prompts straight to `omp` without spending any Antigravity tokens. Watch live thinking and red/green diffs, type directly while running to `steer` or prefix `/btw` (or toggle the `btw` pill) for non-intrusive side questions, stop runaway jobs, or click **Tern** to take over the session directly in Tern (auto-copies `omp --resume <session_id>` when Tern isn't installed; `TERN_BIN` overrides detection).
 
 <details>
 <summary><strong>Optional: Auto-delegation snippet for Antigravity global rules (<code>~/.gemini/config/AGENTS.md</code>)</strong></summary>
@@ -101,7 +101,9 @@ Open **OMP Bridge → Settings** to control:
 By default, the bridge's MCP instructions stay passive and only trigger when you mention `omp`. If you want Antigravity to offload heavy work automatically:
 
 ```markdown
-- Delegate broad codebase research, routine multi-file coding/refactoring, unit tests, and independent code review to `agy-omp-bridge_omp-bridge` (`omp_run` for single tasks, `omp_run_parallel` for 2+ independent slices, `omp_start`/`omp_wait` for long background jobs).
+- Delegate codebase exploration, routine multi-file coding/refactoring, unit tests, and independent code review to `agy-omp-bridge_omp-bridge`.
+- Use `omp_run` / `omp_run_parallel` for short tasks; for longer work, use `omp_start` (single or `tasks[]` batch), run its returned `wait_command` in a background terminal (`WaitMsBeforeAsync: 500`), and end your turn to sleep at zero tokens until automatic wakeup.
+- Use `omp_steer` only to redirect an active job when requirements change, and `omp_btw` for quick side clarifications without polluting the worker's main session.
 - Always pass `cwd` (the active project path) and omit `model`, `thinking`, and `permission_mode` so the bridge's saved Settings stay in control.
 - Keep planning, architectural decisions, visual review, and final diff/test verification in Antigravity.
 ```
@@ -119,15 +121,13 @@ The bridge exposes 8 tools to Antigravity (internal sidebar actions use `_meta.u
 | `omp_list_models` | `include_quota?` | List authenticated/custom `omp` models, roles, bridge defaults, and optional live subscription quotas. |
 | `omp_run` | `task`, `cwd`, `session_id?`, `timeout?` | Run a single synchronous headless `omp` worker and return its answer, `session_id`, usage, and cost. |
 | `omp_run_parallel` | `tasks[]`, default `cwd` | Run 2+ independent workers concurrently in one MCP call, sharing the global slot pool. |
-| `omp_start` | `task`, `cwd`, `session_id?`, `timeout?` | Launch a background worker and return a `job_id` immediately. |
-| `omp_wait` | `job_id` / `job_ids[]`, `wait_timeout?` | Wait for one or more background jobs without cancelling them on wait timeout. |
-| `omp_cancel` | `job_id` / `run_id` | Cancel a running job and terminate its entire process tree. |
-| `omp_steer` | `job_id` / `run_id`, `message` | Inject mid-run corrective guidance into an active job without interrupting it. |
+| `omp_start` | `task` / `tasks[]`, `cwd`, `session_id?`, `timeout?` | Launch one or more background workers immediately and return `job_id`/`job_ids` plus a `wait_command` (`wait-run.mjs`) for non-blocking zero-token wakeup. |
+| `omp_wait` | `job_id` / `job_ids[]`, `wait_timeout?` | Wait for background jobs or peek at live progress (`toolCount` + elapsed time) without cancelling running jobs on wait timeout. |
+| `omp_cancel` | `job_id` / `run_id` | Cancel a running job via RPC `abort` with process-tree cleanup fallback. |
+| `omp_steer` | `job_id` / `run_id`, `message` | Inject live corrective guidance into an active job without interrupting it. |
 | `omp_btw` | `job_id` / `run_id` / `session_id?`, `cwd?`, `question`, `record_id?` | Ask a native `/btw` side question reusing the session's context and prompt cache, without interrupting or polluting main history (not for polling progress). |
 
-`omp_start` supports both a single `task` and a batch `tasks` array for background dispatch. Pair it with `node wait-run.mjs <job_id...>` in a background terminal process to wait without blocking the chat, sleep at zero quota, and wake the main model automatically on completion.
-
-*(Optional `model`, `thinking`, `permission_mode`, and `tools` overrides are accepted only when **Allow caller overrides** is enabled in Settings.)*
+*(Optional `model`, `thinking`, `permission_mode`, `tools`, and `timeout` overrides are accepted only when **Allow caller overrides** is enabled in Settings.)*
 
 ---
 
@@ -137,35 +137,38 @@ The bridge exposes 8 tools to Antigravity (internal sidebar actions use `_meta.u
 flowchart LR
     subgraph HOST["Google Antigravity"]
         AI["Agent Chat<br/>MCP Client"]
+        BG["Background Terminal<br/>wait-run.mjs Wakeup"]
         PANEL["OMP Bridge Sidebar<br/>MCP App UI"]
     end
 
     subgraph BRIDGE["agy-omp-bridge (Zero Runtime Deps)"]
         MCP["omp-mcp.mjs<br/>MCP stdio Server"]
-        POOL["Concurrency Pool<br/>Queue + Slot Cap"]
-        STORE["Catalog · Settings<br/>Quota · RunStore"]
+        POOL["Concurrency &amp; RPC Pool<br/>Queue + 2m Keepalive"]
+        STORE["Catalog · Settings · Titles<br/>Quota · RunStore"]
         THEME["agy-theme.mjs<br/>Theme &amp; Wallpaper Sync"]
     end
 
     subgraph LOCAL["Local Machine"]
-        OMP["Headless omp Workers<br/>omp -p --mode=json --no-pty"]
-        AGENT["~/.omp/agent<br/>config · models · db"]
+        OMP["omp RPC Workers<br/>omp --mode=rpc --no-pty"]
+        AGENT["~/.omp/agent<br/>config · models · runs"]
         USAGE["omp usage --json --redact"]
         AGYCFG["~/.gemini/config<br/>Active Theme Plugin"]
-        TERM["External Terminal / Tern<br/>omp --resume session_id"]
+        TERM["Tern / External Terminal<br/>omp --resume session_id"]
     end
 
     AI -->|"8 MCP tools"| MCP
     PANEL -->|"App-only tools"| MCP
+    BG -.->|"fs.watch *.result.json"| AGENT
+    BG -.->|"auto-wakeup on exit"| AI
     MCP --> POOL
     MCP --> STORE
     MCP --> THEME
     STORE --> AGENT
     STORE --> USAGE
     THEME --> AGYCFG
-    POOL -->|"stdin + NDJSON"| OMP
+    POOL -->|"NDJSON RPC (prompt / steer / btw)"| OMP
     OMP -.->|"session_id"| PANEL
-    PANEL -.->|"copy resume cmd"| TERM
+    PANEL -.->|"one-click takeover / copy"| TERM
 ```
 
 ---
@@ -180,6 +183,7 @@ Settings saved in the sidebar UI always take precedence over `OMP_BRIDGE_*` envi
 | Variable | Default | Description |
 | :--- | :--- | :--- |
 | `OMP_BIN` | auto-detected | Explicit path to the `omp` executable (otherwise probed from common paths and `PATH`). |
+| `TERN_BIN` | auto-detected | Explicit path to the `tern` executable for one-click session takeover (otherwise probed from `PATH`, Windows Uninstall registry, and common paths). |
 | `OMP_AGENT_DIR` | `~/.omp/agent` | Local `omp` data directory (`config.yml`, `models.yml`, `models.db`, `agent.db`, bridge settings & history). |
 | `AGY_CONFIG_DIR` | `~/.gemini/config` | Antigravity config directory used for plugin installation and active theme lookup. |
 | `OMP_BRIDGE_SETTINGS` | `$OMP_AGENT_DIR/agy-omp-bridge.json` | Persistent sidebar settings file path. |
@@ -191,11 +195,12 @@ Settings saved in the sidebar UI always take precedence over `OMP_BRIDGE_*` envi
 | `OMP_BRIDGE_TIMEOUT` | `900` | Per-task wall timeout in seconds (`10`–`1800`). |
 | `OMP_BRIDGE_STARTUP_TIMEOUT` | `120` | Startup watchdog timeout in seconds (`10`–`600`). |
 | `OMP_BRIDGE_IDLE_TIMEOUT` | `300` | Idle watchdog timeout in seconds (`30`–`3600`). |
+| `OMP_BRIDGE_RPC_KEEPALIVE_SEC` | `120` | Idle keepalive seconds for finished RPC workers before auto-exit (`0` disables keepalive). |
 | `OMP_BRIDGE_EXTENSIONS` | `false` | Enable `omp` extensions (`false` passes `--no-extensions`). |
 | `OMP_BRIDGE_SKILLS` | `true` | Enable `omp` skills (`false` passes `--no-skills`). |
 | `OMP_BRIDGE_RULES` | `true` | Enable `omp` rules (`false` passes `--no-rules`). |
-| `OMP_BRIDGE_ALLOW_CALLER_OVERRIDE` | `false` | Allow MCP callers to override saved model/thinking/permission settings. |
-| `OMP_BRIDGE_AUTO_TITLE` | `true` | Auto-generate concise conversation titles. |
+| `OMP_BRIDGE_ALLOW_CALLER_OVERRIDE` | `false` | Allow MCP callers to override saved model, thinking, permission, tools, and timeout settings. |
+| `OMP_BRIDGE_AUTO_TITLE` | `true` | Auto-generate concise conversation titles asynchronously. |
 | `OMP_BRIDGE_TITLE_MODEL` | unset (lightweight role) | Model used to generate conversation titles. |
 
 </details>
