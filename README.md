@@ -122,6 +122,8 @@ The bridge exposes 6 tools to Antigravity (internal sidebar actions use `_meta.u
 | `omp_wait` | `job_id` / `job_ids[]`, `wait_timeout?` | Wait for one or more background jobs without cancelling them on wait timeout. |
 | `omp_cancel` | `job_id` / `run_id` | Cancel a running job and terminate its entire process tree. |
 
+`omp_start` supports both a single `task` and a batch `tasks` array for background dispatch. Pair it with `node wait-run.mjs <job_id...>` in a background terminal process to wait without blocking the chat, sleep at zero quota, and wake the main model automatically on completion.
+
 *(Optional `model`, `thinking`, `permission_mode`, and `tools` overrides are accepted only when **Allow caller overrides** is enabled in Settings.)*
 
 ---

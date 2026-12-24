@@ -25,7 +25,7 @@ const installDir = getPluginInstallDir();
 mkdirSync(installDir, { recursive: true });
 
 // Clean previous runtime files inside plugin dir before copying fresh build
-for (const rel of ['omp-mcp.mjs', 'plugin.json', 'README.md', 'lib', 'ui', 'assets']) {
+for (const rel of ['omp-mcp.mjs', 'wait-run.mjs', 'plugin.json', 'README.md', 'lib', 'ui', 'assets']) {
   const target = path.join(installDir, rel);
   if (existsSync(target)) {
     try {

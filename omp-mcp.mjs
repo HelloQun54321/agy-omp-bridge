@@ -44,7 +44,7 @@ const SERVER_INSTRUCTIONS = [
   'agy-omp-bridge connects Antigravity to local oh-my-pi (omp) headless workers and its configured model providers.',
   'Only invoke omp_run, omp_run_parallel, omp_start, omp_wait, omp_cancel, or omp_list_models when the user asks to offload/delegate work to omp or cross-check with omp.',
   'Use omp_list_models to inspect authenticated omp models and configured roles.',
-  'Use omp_run for a single synchronous task; use omp_run_parallel to run 2+ independent tasks truly in parallel within one MCP call (you can mix any authenticated omp models, e.g. "provider/model-id"); or use omp_start + omp_wait / omp_cancel for asynchronous background jobs.',
+  'Use omp_run for a single synchronous task; use omp_run_parallel to run 2+ independent tasks truly in parallel within one MCP call (you can mix any authenticated omp models, e.g. "provider/model-id"); for long tasks, use omp_start (single task or a tasks[] batch) and run its returned wait_command in the background (e.g. run_command with WaitMsBeforeAsync: 500) for non-blocking zero-token sleep and automatic wakeup, or use omp_wait / omp_cancel for status and cancellation.',
   'All workers share a single global concurrency pool (default 16, user-configurable with no hard upper cap; excess tasks queue automatically).',
   'By default, OMP Bridge strictly enforces the user settings (model, thinking, permission_mode) and ignores caller overrides unless the user enables "Caller overrides" in Settings; omit model/thinking/permission_mode unless explicitly requested.',
   'Always pass cwd=<active workspace path> when working in a project. Pass session_id (from an earlier omp_run) with the same cwd to continue a session; returned session_id values can also be taken over in Tern from the sidebar (opens a tab or window, or copies `omp --resume <session_id>` to the clipboard as a fallback).',
@@ -263,20 +263,41 @@ function buildToolsList() {
     },
     {
       name: 'omp_start',
-      description: 'Start an asynchronous background omp task and immediately return a job_id. Use omp_wait or omp_cancel afterwards.',
+      description:
+        'Start one asynchronous background omp task or a batch via tasks[], returning job_id/job_ids and a wait_command. For long tasks, run the returned wait_command in the background (e.g. run_command with WaitMsBeforeAsync: 500) for non-blocking zero-token sleep and automatic wakeup; omp_wait and omp_cancel remain available.',
       inputSchema: {
         type: 'object',
         properties: {
-          task: { type: 'string' },
-          cwd: { type: 'string' },
-          model: { type: 'string' },
+          id: { type: 'string', description: 'Optional caller label for a single background task.' },
+          task: { type: 'string', description: 'Single task prompt. Omit when providing tasks[].' },
+          tasks: {
+            type: 'array',
+            minItems: 1,
+            description: 'Optional batch of background tasks; each item has the same fields as omp_run_parallel items.',
+            items: {
+              type: 'object',
+              properties: {
+                id: { type: 'string', description: 'Optional caller label for this subtask.' },
+                task: { type: 'string', description: 'Prompt / task description.' },
+                cwd: { type: 'string' },
+                model: { type: 'string' },
+                thinking: { type: 'string', enum: THINKING_LEVELS },
+                permission_mode: { type: 'string', enum: PERMISSION_MODES },
+                session_id: { type: 'string' },
+                tools: { type: 'string' },
+                timeout: { type: 'integer', minimum: MIN_TIMEOUT, maximum: MAX_TIMEOUT },
+              },
+              required: ['task'],
+            },
+          },
+          cwd: { type: 'string', description: 'Default working directory (single task or fallback for tasks[]).' },
+          model: { type: 'string', description: 'Default model (single task or fallback for tasks[]).' },
           thinking: { type: 'string', enum: THINKING_LEVELS },
           permission_mode: { type: 'string', enum: PERMISSION_MODES },
           session_id: { type: 'string' },
           tools: { type: 'string' },
           timeout: { type: 'integer', minimum: MIN_TIMEOUT, maximum: MAX_TIMEOUT },
         },
-        required: ['task'],
       },
     },
     {
@@ -519,7 +540,14 @@ function resolveRunConfig(args, { isUi = false } = {}) {
 
 function executeManagedRun(
   args,
-  { source = 'omp_run', requestId = null, onBatchProgress = null, appendToRunId = null, onProgress = null } = {}
+  {
+    source = 'omp_run',
+    requestId = null,
+    onBatchProgress = null,
+    appendToRunId = null,
+    onProgress = null,
+    label = null,
+  } = {}
 ) {
   const cfg = resolveRunConfig(args, { isUi: source === 'sidebar_ui' });
   const { effective: effectiveSettings } = resolveEffectiveSettings();
@@ -643,6 +671,18 @@ function executeManagedRun(
   };
   activeHandles.set(runId, { cancel, requestId });
 
+  const resultLabel = label || null;
+  const writeRunResult = (result, status) => {
+    runStore.writeResult(runId, {
+      runId,
+      label: resultLabel,
+      ok: Boolean(result.ok),
+      status,
+      formattedText: formatRunText(result, resultLabel),
+      finishedAt: Date.now(),
+    });
+  };
+
   const promise = (async () => {
     let slotAcquired = false;
     try {
@@ -676,6 +716,7 @@ function executeManagedRun(
           toolCount: 0,
         };
         runStore.update(runId, { status: 'cancelled', endedAt: Date.now(), error: res.error, durationMs: 0 });
+        writeRunResult(res, 'cancelled');
         emitFinalProgress(res);
         return res;
       }
@@ -752,8 +793,9 @@ function executeManagedRun(
       });
 
       const result = await handle.promise;
+      const status = result.ok ? 'completed' : result.terminationReason === 'cancelled' ? 'cancelled' : 'error';
       runStore.update(runId, {
-        status: result.ok ? 'completed' : result.terminationReason === 'cancelled' ? 'cancelled' : 'error',
+        status,
         endedAt: Date.now(),
         durationMs: result.durationMs,
         model: result.model || cfg.model || '',
@@ -771,16 +813,36 @@ function executeManagedRun(
         diffRemoved: result.diffRemoved ?? 0,
       });
       runStore.flushEvents(runId);
+      writeRunResult(result, status);
       emitFinalProgress(result);
       return result;
     } catch (err) {
-      emitFinalProgress({
+      const errorMessage = err?.message || String(err);
+      const errorResult = {
         ok: false,
+        runId,
+        answer: '',
+        error: errorMessage,
         terminationReason: 'error',
-        error: err?.message || String(err),
+        durationMs: Math.max(0, Date.now() - runStartedAt),
         model: progressModel || cfg.model || '',
+        requestedModel: cfg.model || null,
+        fallback: false,
+        sessionId: cfg.sessionId,
+        usage: null,
+        costUsd: 0,
+        toolCount: latestToolCount,
+      };
+      runStore.update(runId, {
+        status: 'error',
+        endedAt: Date.now(),
+        durationMs: errorResult.durationMs,
+        error: errorMessage,
         toolCount: latestToolCount,
       });
+      runStore.flushEvents(runId);
+      writeRunResult(errorResult, 'error');
+      emitFinalProgress(errorResult);
       throw err;
     } finally {
       stopProgressHeartbeat();
@@ -1002,6 +1064,7 @@ async function handleRunParallel(args, requestId, meta) {
           source: 'omp_run_parallel',
           requestId,
           onProgress: onItemProgress,
+          label,
         });
         const tracked = started.promise.then((res) => {
           finishItem(idx, label, res);
@@ -1041,9 +1104,7 @@ async function handleRunParallel(args, requestId, meta) {
   };
 }
 
-function handleStart(args) {
-  pruneFinishedBackgroundJobs();
-  const started = executeManagedRun(args, { source: 'omp_start' });
+function trackStartedJob(started) {
   const jobId = started.runId;
   const job = {
     id: jobId,
@@ -1054,22 +1115,154 @@ function handleStart(args) {
     createdAt: Date.now(),
   };
   backgroundJobs.set(jobId, job);
-  started.promise.then((res) => {
-    job.done = true;
-    job.result = res;
-  });
+  started.promise.then(
+    (res) => {
+      job.done = true;
+      job.result = res;
+    },
+    (err) => {
+      const run = runStore.runs.get(started.runId) || null;
+      job.done = true;
+      job.result = {
+        ok: false,
+        runId: started.runId,
+        answer: '',
+        error: err?.message || String(err),
+        terminationReason: 'error',
+        durationMs: Math.max(0, Date.now() - job.createdAt),
+        model: run?.model || '',
+        requestedModel: run?.requestedModel || null,
+        fallback: Boolean(run?.fallback),
+        sessionId: run?.sessionId || null,
+        usage: null,
+        costUsd: 0,
+        toolCount: run?.toolCount || 0,
+      };
+    }
+  );
+  return job;
+}
 
-  return {
-    content: [
-      {
-        type: 'text',
-        text: `Started background omp job: job_id=${jobId} (active=${activeSlots}/${getMaxConcurrent()}, queued=${slotQueue.length}). Use omp_wait or omp_cancel with this job_id.`,
+function buildWaitCommand(jobIds) {
+  const waitScript = path.join(HERE, 'wait-run.mjs').replace(/\\/g, '/');
+  const runsDirEnv =
+    typeof process.env.OMP_BRIDGE_RUNS_DIR === 'string' ? process.env.OMP_BRIDGE_RUNS_DIR.trim() : '';
+  const dirArg = runsDirEnv ? ` --dir="${String(runStore.dir).replace(/\\/g, '/')}"` : '';
+  return `node "${waitScript}"${dirArg} ${jobIds.join(' ')}`;
+}
+
+function handleStart(args) {
+  pruneFinishedBackgroundJobs();
+
+  const hasTask = typeof args?.task === 'string' && args.task.trim().length > 0;
+  const batchItems = Array.isArray(args?.tasks) ? args.tasks : null;
+  const isBatch = Array.isArray(batchItems) && batchItems.length > 0;
+
+  if (!hasTask && !isBatch) {
+    throw new Error('Provide a non-empty "task" string or a non-empty "tasks" array.');
+  }
+
+  if (!isBatch) {
+    const label = typeof args?.id === 'string' && args.id.trim() ? args.id.trim() : null;
+    const started = executeManagedRun(args, { source: 'omp_start', label });
+    const jobId = started.runId;
+    trackStartedJob(started);
+    const waitCommand = buildWaitCommand([jobId]);
+    const pool = { active: activeSlots, max: getMaxConcurrent(), queued: slotQueue.length };
+    return {
+      content: [
+        {
+          type: 'text',
+          text: [
+            `Started background omp job: \`${jobId}\`${label ? ` (id=${label})` : ''} (active=${pool.active}/${pool.max}, queued=${pool.queued}).`,
+            '',
+            'wait_command (run in background via `run_command` with `WaitMsBeforeAsync: 500`):',
+            '```sh',
+            waitCommand,
+            '```',
+            '',
+            `Use \`omp_wait\` or \`omp_cancel\` with \`job_id=${jobId}\` for status or cancellation.`,
+          ].join('\n'),
+        },
+      ],
+      structuredContent: {
+        job_id: jobId,
+        run_id: jobId,
+        job_ids: [jobId],
+        status: 'started',
+        wait_command: waitCommand,
+        runs_dir: runStore.dir,
+        pool,
       },
-    ],
+    };
+  }
+
+  for (let idx = 0; idx < batchItems.length; idx += 1) {
+    const item = batchItems[idx];
+    if (!item || typeof item.task !== 'string' || !item.task.trim()) {
+      throw new Error(`tasks[${idx}] must include a non-empty "task" string.`);
+    }
+  }
+
+  const jobs = [];
+  const jobIds = [];
+  for (let idx = 0; idx < batchItems.length; idx += 1) {
+    const item = batchItems[idx];
+    const label =
+      typeof item.id === 'string' && item.id.trim() ? item.id.trim() : `task_${idx + 1}`;
+    const merged = {
+      ...item,
+      cwd: item.cwd || args.cwd,
+      model: item.model || args.model,
+      thinking: item.thinking || args.thinking,
+      permission_mode: item.permission_mode || args.permission_mode,
+    };
+    try {
+      const started = executeManagedRun(merged, { source: 'omp_start', label });
+      trackStartedJob(started);
+      jobIds.push(started.runId);
+      jobs.push({ id: label, job_id: started.runId, run_id: started.runId, status: 'started' });
+    } catch (err) {
+      jobs.push({
+        id: label,
+        job_id: null,
+        run_id: null,
+        status: 'error',
+        error: sanitizeError(err?.message || String(err), cachedSecrets),
+      });
+    }
+  }
+
+  const waitCommand = jobIds.length > 0 ? buildWaitCommand(jobIds) : '';
+  const okCount = jobIds.length;
+  const pool = { active: activeSlots, max: getMaxConcurrent(), queued: slotQueue.length };
+  const lines = [
+    `Started ${okCount}/${batchItems.length} background omp jobs (active=${pool.active}/${pool.max}, queued=${pool.queued}):`,
+    '',
+    ...jobs.map((j) =>
+      j.status === 'started'
+        ? `- \`${j.id}\`: \`${j.job_id}\` (started)`
+        : `- \`${j.id}\`: error — ${j.error}`
+    ),
+  ];
+  if (waitCommand) {
+    lines.push('');
+    lines.push('wait_command (run in background via `run_command` with `WaitMsBeforeAsync: 500`):');
+    lines.push('```sh');
+    lines.push(waitCommand);
+    lines.push('```');
+    lines.push('');
+    lines.push(`Use \`omp_wait\` or \`omp_cancel\` with \`job_ids=${jobIds.join(',')}\` for status or cancellation.`);
+  }
+  return {
+    isError: okCount === 0,
+    content: [{ type: 'text', text: lines.join('\n') }],
     structuredContent: {
-      job_id: jobId,
-      status: 'started',
-      pool: { active: activeSlots, max: getMaxConcurrent(), queued: slotQueue.length },
+      job_ids: jobIds,
+      jobs,
+      wait_command: waitCommand,
+      runs_dir: runStore.dir,
+      pool,
     },
   };
 }
@@ -1136,14 +1329,27 @@ async function handleWait(args, _requestId, meta) {
 
   emitWaitProgress(true);
 
-  const summaries = jobs.map((j) =>
-    j.done
-      ? { job_id: j.id, done: true, ...j.result }
-      : { job_id: j.id, done: false, status: runStore.getDetail(j.id)?.run?.status || 'running' }
-  );
+  const now = Date.now();
+  const summaries = jobs.map((j) => {
+    if (j.done) return { job_id: j.id, done: true, ...j.result };
+    // 纯读内存，避免未完成任务轮询触发磁盘事件读取
+    const run = runStore.runs.get(j.runId || j.id) || null;
+    const status = run?.status || 'running';
+    const toolCount = Number.isFinite(run?.toolCount) ? Math.max(0, Math.trunc(run.toolCount)) : 0;
+    const startedAt =
+      typeof run?.startedAt === 'number' && Number.isFinite(run.startedAt) && run.startedAt > 0
+        ? run.startedAt
+        : j.createdAt;
+    const elapsedMs = Math.max(0, now - startedAt);
+    return { job_id: j.id, done: false, status, toolCount, elapsedMs };
+  });
 
   const text = summaries
-    .map((s) => (s.done ? formatRunText(s, s.job_id) : `[${s.job_id}] still ${s.status}`))
+    .map((s) => {
+      if (s.done) return formatRunText(s, s.job_id);
+      const elapsedSec = Math.round((s.elapsedMs || 0) / 1000);
+      return `[${s.job_id}] still ${s.status} (tools=${s.toolCount || 0}, ${elapsedSec}s)`;
+    })
     .join('\n\n---\n\n');
 
   return {
@@ -1220,12 +1426,7 @@ async function handleUiRunSend(args) {
   const appendToRunId = typeof args?.run_id === 'string' && args.run_id.trim() ? args.run_id.trim() : null;
   const started = executeManagedRun(args, { source: 'sidebar_ui', appendToRunId });
   const jobId = started.runId;
-  const job = { id: jobId, runId: jobId, promise: started.promise, done: false, result: null, createdAt: Date.now() };
-  backgroundJobs.set(jobId, job);
-  started.promise.then((res) => {
-    job.done = true;
-    job.result = res;
-  });
+  trackStartedJob(started);
   return {
     content: [{ type: 'text', text: `Started run ${jobId}` }],
     structuredContent: { run_id: jobId, pool: { active: activeSlots, max: getMaxConcurrent(), queued: slotQueue.length } },

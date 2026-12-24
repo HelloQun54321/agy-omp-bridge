@@ -122,6 +122,8 @@ omp login          # 登录订阅/OAuth 账号（Claude、Codex、Copilot、Open
 | `omp_wait` | `job_id` / `job_ids[]`, `wait_timeout?` | 等待一个或多个后台任务完成（等待超时不会取消正在运行的任务）。 |
 | `omp_cancel` | `job_id` / `run_id` | 取消运行中的任务并终止整棵子进程树。 |
 
+`omp_start` 支持单任务与 `tasks` 批量后台派发；配合后台终端进程运行 `node wait-run.mjs <job_id...>` 等待，可实现不锁死对话框、零额度休眠并在完成时自动唤醒主模型。
+
 *（`model`、`thinking`、`permission_mode`、`tools` 参数仅在设置页开启 **允许调用方覆盖** 后生效。）*
 
 ---

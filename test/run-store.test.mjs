@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { RunStore } from '../lib/run-store.mjs';
@@ -334,5 +334,157 @@ test('RunStore: clearFinished 清理已完成/失败任务并保留运行中/排
     const reloaded = new RunStore(dir);
     assert.deepEqual(reloaded.list(10).map((r) => r.id).sort(), ['run-live', 'run-queue']);
     assert.equal(reloaded.getDetail('run-live').run.status, 'interrupted');
+  });
+});
+
+test('RunStore: writeResult 原子落盘、拒绝非法 runId 且异常不崩溃', async () => {
+  await withTempRunStore(async (dir) => {
+    const store = new RunStore(dir);
+    assert.equal(store.isSafeRunId('run_1.a-b'), true);
+    assert.equal(store.isSafeRunId('../bad'), false);
+    assert.equal(store.getResultPath('../bad'), null);
+    assert.equal(store.writeResult('../bad', { runId: '../bad' }), false);
+
+    const payload = {
+      runId: 'run-atomic',
+      label: 'task_1',
+      ok: true,
+      status: 'completed',
+      formattedText: 'done',
+      finishedAt: 123,
+    };
+    assert.equal(store.writeResult('run-atomic', payload), true);
+    const resultPath = store.getResultPath('run-atomic');
+    assert.equal(resultPath, path.join(store.dir, 'run-atomic.result.json'));
+    assert.deepEqual(JSON.parse(readFileSync(resultPath, 'utf8')), payload);
+    assert.equal(readdirSync(store.dir).some((name) => name.endsWith('.tmp')), false);
+
+    store.writeResult('run-atomic', { ...payload, formattedText: 'updated', finishedAt: 456 });
+    assert.deepEqual(JSON.parse(readFileSync(resultPath, 'utf8')), {
+      ...payload,
+      formattedText: 'updated',
+      finishedAt: 456,
+    });
+    assert.equal(readdirSync(store.dir).some((name) => name.endsWith('.tmp')), false);
+
+    store.removeResult('run-atomic');
+    assert.equal(existsSync(resultPath), false);
+    store.removeResult('run-atomic');
+
+    const blockedDir = path.join(dir, 'not-a-directory');
+    writeFileSync(blockedDir, 'blocked', 'utf8');
+    const blockedStore = new RunStore(blockedDir);
+    assert.equal(blockedStore.writeResult('run-blocked', { runId: 'run-blocked' }), false);
+  });
+});
+
+test('RunStore: beginTurn 清除上一轮 .result.json', async () => {
+  await withTempRunStore(async (dir) => {
+    const store = new RunStore(dir);
+    store.create({ id: 'run-turn', task: 'first', status: 'completed' });
+    const resultPath = store.getResultPath('run-turn');
+    store.writeResult('run-turn', {
+      runId: 'run-turn',
+      label: null,
+      ok: true,
+      status: 'completed',
+      formattedText: 'done',
+      finishedAt: 1,
+    });
+    assert.equal(existsSync(resultPath), true);
+
+    store.beginTurn('run-turn', { task: 'second', status: 'queued' });
+    assert.equal(existsSync(resultPath), false);
+  });
+});
+
+test('RunStore: clearFinished 同步清理已完成任务的 .result.json', async () => {
+  await withTempRunStore(async (dir) => {
+    const store = new RunStore(dir);
+    store.create({ id: 'run-done', task: 'done', status: 'completed' });
+    store.create({ id: 'run-live', task: 'live', status: 'running' });
+    for (const id of ['run-done', 'run-live']) {
+      store.writeResult(id, {
+        runId: id,
+        label: null,
+        ok: id === 'run-done',
+        status: id === 'run-done' ? 'completed' : 'running',
+        formattedText: id,
+        finishedAt: 1,
+      });
+    }
+
+    store.clearFinished();
+    assert.equal(existsSync(store.getResultPath('run-done')), false);
+    assert.equal(existsSync(store.getResultPath('run-live')), true);
+  });
+});
+
+test('RunStore: _prune 清理被裁剪旧任务的 .result.json', async () => {
+  await withTempRunStore(async (dir) => {
+    const store = new RunStore(dir);
+    const base = Date.now() - 100_000;
+    for (let i = 0; i < 66; i += 1) {
+      const id = `prune-${i}`;
+      store.create({ id, task: `task ${i}`, status: 'completed' });
+      store.runs.get(id).createdAt = base + i;
+      store.runs.get(id).updatedAt = base + i;
+      store.writeResult(id, {
+        runId: id,
+        label: null,
+        ok: true,
+        status: 'completed',
+        formattedText: `ok ${i}`,
+        finishedAt: base + i,
+      });
+    }
+
+    assert.equal(store.runs.size, 60);
+    for (const removed of ['prune-0', 'prune-5']) {
+      assert.equal(store.runs.has(removed), false);
+      assert.equal(existsSync(store.getResultPath(removed)), false);
+    }
+    for (const kept of ['prune-6', 'prune-65']) {
+      assert.equal(store.runs.has(kept), true);
+      assert.equal(existsSync(store.getResultPath(kept)), true);
+    }
+  });
+});
+
+test('RunStore: 重启加载将 running/queued 标记 interrupted 并补写结果文件', async () => {
+  await withTempRunStore(async (dir) => {
+    const store = new RunStore(dir);
+    store.create({ id: 'run-restart', task: 'restart me', status: 'running', model: 'prov/a' });
+    store.update('run-restart', { startedAt: Date.now() - 5000 }, { persist: true });
+    store.create({ id: 'run-queue-restart', task: 'queued me', status: 'queued', model: 'prov/b' });
+    const restartPath = store.getResultPath('run-restart');
+    assert.equal(existsSync(restartPath), false);
+
+    const queuedPath = store.getResultPath('run-queue-restart');
+    const existing = {
+      runId: 'run-queue-restart',
+      label: null,
+      ok: true,
+      status: 'completed',
+      formattedText: 'existing',
+      finishedAt: 1,
+    };
+    store.writeResult('run-queue-restart', existing);
+
+    const reloaded = new RunStore(dir);
+    assert.equal(reloaded.getDetail('run-restart').run.status, 'interrupted');
+    assert.equal(reloaded.getDetail('run-queue-restart').run.status, 'interrupted');
+    assert.equal(existsSync(restartPath), true);
+
+    const payload = JSON.parse(readFileSync(restartPath, 'utf8'));
+    assert.equal(payload.runId, 'run-restart');
+    assert.equal(payload.label, null);
+    assert.equal(payload.ok, false);
+    assert.equal(payload.status, 'interrupted');
+    assert.match(payload.formattedText, /^status=interrupted \| /);
+    assert.match(payload.formattedText, /\nERROR: Interrupted by MCP server restart\.$/);
+    assert.equal(typeof payload.finishedAt, 'number');
+
+    assert.deepEqual(JSON.parse(readFileSync(queuedPath, 'utf8')), existing);
   });
 });
