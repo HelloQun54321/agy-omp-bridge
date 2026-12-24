@@ -22,7 +22,7 @@ import {
 } from './lib/constants.mjs';
 import { formatQuotaSummaryLine, getOmpUsageQuota } from './lib/omp-quota.mjs';
 import { getOmpBinInfo } from './lib/omp-bin.mjs';
-import { spawnOmpRun } from './lib/omp-runner.mjs';
+import { formatRunText, resolveRunTimeout, spawnOmpRun } from './lib/omp-runner.mjs';
 import { RunStore } from './lib/run-store.mjs';
 import { clampInt, resetUserSettings, resolveEffectiveSettings, writeUserSettings } from './lib/settings.mjs';
 import { launchTernResume, writeSystemClipboard } from './lib/tern-bin.mjs';
@@ -492,7 +492,12 @@ function resolveRunConfig(args, { isUi = false } = {}) {
   const sessionId = typeof args?.session_id === 'string' && args.session_id.trim() ? args.session_id.trim() : null;
   const customTools =
     canOverride && typeof args?.tools === 'string' && args.tools.trim() ? args.tools.trim() : null;
-  const timeoutSec = clampInt(args?.timeout, effective.defaultTimeout, MIN_TIMEOUT, MAX_TIMEOUT);
+  const timeoutSec = resolveRunTimeout(args?.timeout, {
+    canOverride,
+    defaultTimeout: effective.defaultTimeout,
+    min: MIN_TIMEOUT,
+    max: MAX_TIMEOUT,
+  });
 
   return {
     binPath: bin.binPath,
@@ -704,33 +709,6 @@ function executeManagedRun(args, { source = 'omp_run', requestId = null, onBatch
   })();
 
   return { runId, promise, cancel };
-}
-
-function formatRunText(res, label = null) {
-  const modelLabel = res.model
-    ? `model=${res.model}${
-        res.fallback && res.requestedModel && res.requestedModel !== res.model
-          ? ` (fallback from ${res.requestedModel})`
-          : ''
-      }`
-    : null;
-  const header = [
-    label ? `[${label}]` : null,
-    `status=${res.ok ? 'ok' : res.terminationReason || 'error'}`,
-    modelLabel,
-    res.sessionId ? `session_id=${res.sessionId}` : null,
-    typeof res.durationMs === 'number' ? `duration=${(res.durationMs / 1000).toFixed(1)}s` : null,
-    res.toolCount ? `tools=${res.toolCount}` : null,
-    res.usage?.totalTokens ? `tokens=${res.usage.totalTokens}` : null,
-    typeof res.costUsd === 'number' && res.costUsd > 0 ? `cost=$${res.costUsd.toFixed(4)}` : null,
-  ]
-    .filter(Boolean)
-    .join(' | ');
-
-  if (!res.ok) {
-    return `${header}\nERROR: ${res.error || 'Unknown error'}${res.answer ? `\n\nPartial output:\n${res.answer}` : ''}`;
-  }
-  return `${header}\n\n${res.answer || '(empty response)'}`;
 }
 
 function pruneFinishedBackgroundJobs() {

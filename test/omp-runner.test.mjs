@@ -1,6 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createOmpEventProcessor } from '../lib/omp-runner.mjs';
+import {
+  createOmpEventProcessor,
+  extractInterruptProgress,
+  resolveFinalAnswer,
+} from '../lib/omp-runner.mjs';
 
 test('createOmpEventProcessor: thinking 计时与 message_end 校准', () => {
   const events = [];
@@ -351,4 +355,230 @@ test('createOmpEventProcessor: ttftMs / tokPerSec 与 onStatsUpdate', () => {
   assert.equal(stats[0].ttftMs, proc.state.ttftMs);
   assert.equal(stats[0].tokPerSec, 20);
   assert.equal(stats[0].usage.output, 30);
+});
+
+test('createOmpEventProcessor + resolveFinalAnswer: 中断时保留最新轮半篇结论', () => {
+  const proc = createOmpEventProcessor({ model: 'prov/model' });
+
+  // Turn 1: 完整开场白
+  proc.handleJsonEvent({ type: 'turn_start' });
+  proc.handleJsonEvent({
+    type: 'message_start',
+    message: { role: 'assistant', provider: 'prov', model: 'model' },
+  });
+  proc.handleJsonEvent({
+    type: 'message_update',
+    assistantMessageEvent: { type: 'text_delta', delta: '我先排查一下...' },
+  });
+  proc.handleJsonEvent({
+    type: 'message_end',
+    message: {
+      role: 'assistant',
+      content: [{ type: 'text', text: '我先排查一下...' }],
+      usage: { input: 1, output: 2 },
+      duration: 100,
+    },
+  });
+  assert.equal(proc.state.answer, '我先排查一下...');
+  assert.equal(proc.state.currentTurnText, '');
+
+  // 多条工具调用
+  proc.handleJsonEvent({
+    type: 'tool_execution_start',
+    toolCallId: 'call-1',
+    toolName: 'read',
+    args: { path: 'src/app.js' },
+  });
+  proc.handleJsonEvent({
+    type: 'tool_execution_end',
+    toolCallId: 'call-1',
+    toolName: 'read',
+    result: { content: 'file content' },
+  });
+  proc.handleJsonEvent({
+    type: 'tool_execution_start',
+    toolCallId: 'call-2',
+    toolName: 'bash',
+    args: { command: 'npm test' },
+  });
+  proc.handleJsonEvent({
+    type: 'tool_execution_end',
+    toolCallId: 'call-2',
+    toolName: 'bash',
+    isError: true,
+    result: { content: 'failed' },
+  });
+
+  // Turn 2: 流式输出半篇结论，尚未收到 message_end 即中断
+  proc.handleJsonEvent({ type: 'turn_start' });
+  proc.handleJsonEvent({
+    type: 'message_start',
+    message: { role: 'assistant', provider: 'prov', model: 'model' },
+  });
+  proc.handleJsonEvent({
+    type: 'message_update',
+    assistantMessageEvent: { type: 'text_delta', delta: '## 结论\n1. 根因在' },
+  });
+  proc.handleJsonEvent({
+    type: 'message_update',
+    assistantMessageEvent: { type: 'text_delta', delta: ' src/app.js 的初始化逻辑。' },
+  });
+
+  assert.equal(proc.state.currentTurnText, '## 结论\n1. 根因在 src/app.js 的初始化逻辑。');
+  const interruptedAnswer = resolveFinalAnswer(proc.state, { interrupted: true });
+  assert.equal(interruptedAnswer, '## 结论\n1. 根因在 src/app.js 的初始化逻辑。');
+  assert.notEqual(interruptedAnswer, '我先排查一下...');
+
+  // 正常完成收到 message_end 后，答案优先级仍为完整 answer
+  proc.handleJsonEvent({
+    type: 'message_end',
+    message: {
+      role: 'assistant',
+      content: [{ type: 'text', text: '## 结论\n1. 根因在 src/app.js 的初始化逻辑。\n2. 已修复。' }],
+      usage: { input: 2, output: 10 },
+      duration: 200,
+    },
+  });
+  assert.equal(proc.state.currentTurnText, '');
+  assert.equal(
+    resolveFinalAnswer(proc.state, { interrupted: false }),
+    '## 结论\n1. 根因在 src/app.js 的初始化逻辑。\n2. 已修复。'
+  );
+});
+
+test('resolveFinalAnswer: 正常/中断优先级、回退与脱敏', () => {
+  const secret = 'secret_answer_token_123456';
+  const state = {
+    answer: 'old answer',
+    currentTurnText: 'partial answer',
+    streamedText: 'streamed answer',
+  };
+
+  assert.equal(resolveFinalAnswer(state, { interrupted: false }), 'old answer');
+  assert.equal(resolveFinalAnswer(state, { interrupted: true }), 'partial answer');
+  assert.equal(
+    resolveFinalAnswer(
+      { answer: 'old answer', currentTurnText: '   ', streamedText: 'streamed answer' },
+      { interrupted: true }
+    ),
+    'old answer'
+  );
+  assert.equal(
+    resolveFinalAnswer(
+      { answer: '', currentTurnText: '', streamedText: 'streamed answer' },
+      { interrupted: true, nonJsonLines: ['plain'] }
+    ),
+    'streamed answer'
+  );
+  assert.equal(
+    resolveFinalAnswer(
+      { answer: '', currentTurnText: '', streamedText: '' },
+      { interrupted: true, nonJsonLines: ['line1', 'line2'] }
+    ),
+    'line1\nline2'
+  );
+  assert.equal(
+    resolveFinalAnswer(
+      { answer: '', currentTurnText: `prefix ${secret} suffix`, streamedText: '' },
+      { interrupted: true, secrets: [secret] }
+    ),
+    'prefix [REDACTED] suffix'
+  );
+});
+
+test('createOmpEventProcessor + extractInterruptProgress: recentTools 裁剪、状态与 thinking 尾部脱敏', () => {
+  const secret = 'secret_thinking_token_123456';
+  const proc = createOmpEventProcessor({ secrets: [secret] });
+
+  proc.handleJsonEvent({ type: 'turn_start' });
+  proc.handleJsonEvent({
+    type: 'message_start',
+    message: { role: 'assistant', provider: 'prov', model: 'model' },
+  });
+  proc.handleJsonEvent({
+    type: 'message_update',
+    assistantMessageEvent: { type: 'thinking_start', contentIndex: 0 },
+  });
+  const longThinking = `${'思考'.repeat(600)}最终结论在 ${secret}`;
+  proc.handleJsonEvent({
+    type: 'message_update',
+    assistantMessageEvent: { type: 'thinking_delta', contentIndex: 0, delta: longThinking },
+  });
+  assert.equal(proc.state.currentTurnThinking.length, 1200);
+  proc.handleJsonEvent({
+    type: 'message_update',
+    assistantMessageEvent: { type: 'thinking_end', contentIndex: 0, duration: 50 },
+  });
+  assert.ok(proc.state.lastThinkingTail.length <= 600);
+  assert.ok(proc.state.lastThinkingTail.endsWith(secret));
+
+  const longPath = `src/${'nested/'.repeat(15)}file.js`;
+  const starts = [
+    ['t1', 'read', { path: 'first.txt' }],
+    ['t2', 'bash', { command: 'echo first' }],
+    ['t3', 'grep', { pattern: 'needle' }],
+    ['t4', 'read', { path: longPath }],
+    ['t5', 'edit', { path: 'src/a.js' }],
+    ['t6', 'bash', { command: 'npm test' }],
+    ['t7', 'write', { path: 'out.txt' }],
+  ];
+  for (const [toolCallId, toolName, args] of starts) {
+    proc.handleJsonEvent({ type: 'tool_execution_start', toolCallId, toolName, args });
+  }
+  assert.equal(proc.state.recentTools.length, 6);
+  assert.equal(proc.state.recentTools[0].name, 'bash');
+  assert.equal(proc.state.recentTools[2].target.length, 80);
+
+  proc.handleJsonEvent({
+    type: 'tool_execution_end',
+    toolCallId: 't2',
+    toolName: 'bash',
+    isError: true,
+  });
+  proc.handleJsonEvent({
+    type: 'tool_execution_end',
+    toolCallId: 't3',
+    toolName: 'grep',
+    result: { content: 'ok' },
+  });
+  proc.handleJsonEvent({
+    type: 'tool_execution_end',
+    toolCallId: 't4',
+    toolName: 'read',
+    result: { content: 'ok' },
+  });
+  proc.handleJsonEvent({
+    type: 'tool_execution_end',
+    toolCallId: 't5',
+    toolName: 'edit',
+    result: { content: 'ok' },
+  });
+  proc.handleJsonEvent({
+    type: 'tool_execution_end',
+    toolCallId: 't6',
+    toolName: 'bash',
+    isError: true,
+  });
+  assert.equal(proc.state.recentTools[0].status, 'error');
+  assert.equal(proc.state.recentTools[5].status, 'running');
+
+  const progress = extractInterruptProgress(proc.state, { secrets: [secret] });
+  assert.deepEqual(
+    progress.recentTools.map((t) => [t.name, t.status]),
+    [
+      ['grep', 'ok'],
+      ['read', 'ok'],
+      ['edit', 'ok'],
+      ['bash', 'error'],
+      ['write', 'running'],
+    ]
+  );
+  assert.equal(progress.recentTools[0].target, 'needle');
+  assert.equal(progress.recentTools[1].target.length, 80);
+  assert.equal(progress.recentTools[4].target, 'out.txt');
+  assert.deepEqual(Object.keys(progress.recentTools[0]).sort(), ['name', 'status', 'target']);
+
+  assert.ok(progress.lastThinkingTail.length <= 400);
+  assert.equal(progress.lastThinkingTail.includes(secret), false);
+  assert.ok(progress.lastThinkingTail.includes('[REDACTED]'));
 });
