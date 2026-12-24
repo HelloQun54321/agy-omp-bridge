@@ -488,3 +488,150 @@ test('RunStore: 重启加载将 running/queued 标记 interrupted 并补写结�
     assert.deepEqual(JSON.parse(readFileSync(queuedPath, 'utf8')), existing);
   });
 });
+
+test('RunStore: steer 事件追加并递增 rev', async () => {
+  await withTempRunStore(async (dir) => {
+    const store = new RunStore(dir);
+    store.create({ id: 'run-steer', task: 'main task', status: 'running' });
+    store.update('run-steer', { answer: 'original answer' });
+    const before = store.getDetail('run-steer').rev;
+
+    const longText = 'a'.repeat(140000);
+    store.appendEvent('run-steer', { kind: 'steer', text: longText });
+
+    const detail = store.getDetail('run-steer');
+    assert.equal(detail.rev, before + 1);
+    const steer = detail.events.find((e) => e.kind === 'steer');
+    assert.ok(steer);
+    assert.equal(steer.title, 'Steer');
+    assert.equal(steer.kind, 'steer');
+    assert.equal(steer.rev, before + 1);
+    assert.equal(steer.text.length, 128 * 1024 + 1);
+    assert.equal(steer.text.endsWith('…'), true);
+    assert.equal(typeof steer.id, 'string');
+    assert.equal(typeof steer.ts, 'number');
+    assert.equal(detail.run.answer, 'original answer');
+  });
+});
+
+test('RunStore: btw 事件首次追加、同 recordId 原地增量更新、递增 rev 且终态落盘', async () => {
+  await withTempRunStore(async (dir) => {
+    const store = new RunStore(dir);
+    store.create({ id: 'run-btw', task: 'main task', status: 'running' });
+    store.update('run-btw', { answer: '主答案不可污染' });
+    const baseRev = store.getDetail('run-btw').rev;
+    const eventPath = path.join(store.dir, 'run-btw.json');
+
+    store.appendEvent('run-btw', {
+      kind: 'btw',
+      recordId: 'rec-1',
+      question: '为什么？',
+      answer: '',
+      status: 'running',
+      followUps: [],
+    });
+
+    let detail = store.getDetail('run-btw');
+    const revRunning = baseRev + 1;
+    assert.equal(detail.rev, revRunning);
+    assert.equal(existsSync(eventPath), false);
+    let btwEvents = detail.events.filter((e) => e.kind === 'btw');
+    assert.equal(btwEvents.length, 1);
+    const first = btwEvents[0];
+    assert.equal(first.recordId, 'rec-1');
+    assert.equal(first.question, '为什么？');
+    assert.equal(first.answer, '');
+    assert.equal(first.status, 'running');
+    assert.equal(first.error, null);
+    assert.deepEqual(first.followUps, []);
+    assert.equal(first.rev, revRunning);
+    assert.equal(detail.run.answer, '主答案不可污染');
+
+    // 追加式 delta 且无全量 answer：原地合并，不新增第二张卡片
+    store.appendEvent('run-btw', { kind: 'btw', recordId: 'rec-1', delta: '因为 ' });
+    store.appendEvent('run-btw', { kind: 'btw', recordId: 'rec-1', delta: '依赖版本不匹配。' });
+    detail = store.getDetail('run-btw');
+    const revAfterDelta = revRunning + 2;
+    assert.equal(detail.rev, revAfterDelta);
+    btwEvents = detail.events.filter((e) => e.kind === 'btw');
+    assert.equal(btwEvents.length, 1);
+    assert.equal(btwEvents[0].answer, '因为 依赖版本不匹配。');
+    assert.equal(btwEvents[0].question, '为什么？');
+    assert.equal(btwEvents[0].status, 'running');
+    assert.equal(btwEvents[0].rev, revAfterDelta);
+    assert.equal(existsSync(eventPath), false);
+
+    // 增量轮询只回传被原地更新的 btw 卡片（rev 提升）
+    const deltaDetail = store.getDetail('run-btw', { sinceRev: revRunning });
+    assert.equal(deltaDetail.mode, 'delta');
+    assert.equal(deltaDetail.events.length, 1);
+    assert.equal(deltaDetail.events[0].kind, 'btw');
+    assert.equal(deltaDetail.events[0].answer, '因为 依赖版本不匹配。');
+    assert.equal(deltaDetail.events[0].rev, revAfterDelta);
+
+    // 全量 answer 覆盖 delta，写入 followUps，终态 complete 触发落盘
+    const followUps = [
+      {
+        question: '还有呢？',
+        answer: '补充说明',
+        status: 'complete',
+        error: null,
+        createdAt: 1000,
+        updatedAt: 2000,
+      },
+    ];
+    store.appendEvent('run-btw', {
+      kind: 'btw',
+      recordId: 'rec-1',
+      answer: '完整回答',
+      status: 'complete',
+      followUps,
+      updatedAt: 123456,
+    });
+    detail = store.getDetail('run-btw');
+    const revComplete = revAfterDelta + 1;
+    assert.equal(detail.rev, revComplete);
+    btwEvents = detail.events.filter((e) => e.kind === 'btw');
+    assert.equal(btwEvents.length, 1);
+    assert.equal(btwEvents[0].answer, '完整回答');
+    assert.equal(btwEvents[0].status, 'complete');
+    assert.equal(btwEvents[0].updatedAt, 123456);
+    assert.equal(btwEvents[0].rev, revComplete);
+    assert.deepEqual(btwEvents[0].followUps, followUps);
+    assert.equal(detail.run.answer, '主答案不可污染');
+    assert.equal(existsSync(eventPath), true);
+    const persisted = JSON.parse(readFileSync(eventPath, 'utf8'));
+    const persistedBtw = persisted.filter((e) => e.kind === 'btw');
+    assert.equal(persistedBtw.length, 1);
+    assert.equal(persistedBtw[0].answer, '完整回答');
+    assert.equal(persistedBtw[0].status, 'complete');
+
+    // 不同 recordId 追加为新卡片；error 终态同样原地更新并落盘
+    store.appendEvent('run-btw', {
+      kind: 'btw',
+      recordId: 'rec-2',
+      question: '第二个问题',
+      answer: '',
+      status: 'running',
+    });
+    store.appendEvent('run-btw', {
+      kind: 'btw',
+      recordId: 'rec-2',
+      status: 'error',
+      error: 'provider failed',
+    });
+    detail = store.getDetail('run-btw');
+    const allBtw = detail.events.filter((e) => e.kind === 'btw');
+    assert.equal(allBtw.length, 2);
+    const second = allBtw.find((e) => e.recordId === 'rec-2');
+    assert.equal(second.status, 'error');
+    assert.equal(second.error, 'provider failed');
+    assert.equal(second.rev, detail.rev);
+    assert.equal(detail.run.answer, '主答案不可污染');
+    const persistedAgain = JSON.parse(readFileSync(eventPath, 'utf8'));
+    assert.equal(
+      persistedAgain.find((e) => e.kind === 'btw' && e.recordId === 'rec-2').status,
+      'error'
+    );
+  });
+});

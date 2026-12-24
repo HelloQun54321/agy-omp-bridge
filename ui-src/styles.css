@@ -1684,6 +1684,285 @@ html, body {
   flex-shrink: 0;
 }
 
+/* ---------- Steer interjection (subtle timeline annotation) ---------- */
+
+.steer-event {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  flex-shrink: 0;
+  margin: 1px 0;
+  padding: 2px 0 2px 10px;
+  border-left: 1px solid rgba(255, 255, 255, 0.1);
+  color: var(--fg-muted);
+  font-size: 12.5px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.steer-arrow {
+  flex-shrink: 0;
+  color: color-mix(in srgb, var(--accent) 72%, transparent);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+}
+
+.steer-label {
+  flex-shrink: 0;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  letter-spacing: 0.02em;
+  color: var(--fg-tertiary);
+}
+
+.steer-text {
+  min-width: 0;
+  white-space: pre-wrap;
+  color: rgba(244, 239, 230, 0.72);
+}
+
+/* ---------- Tern-style borderless btw side-question block ---------- */
+
+.btw-block {
+  flex-shrink: 0;
+  min-width: 0;
+  margin: 12px 0;
+  padding-left: 12px;
+  border-left: 2px solid var(--accent);
+  background: transparent;
+}
+
+.btw-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 24px;
+}
+
+.btw-head-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+  padding: 2px 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.btw-head-toggle:focus-visible { outline: none; }
+.btw-head-toggle:focus-visible .btw-question {
+  text-decoration: underline;
+  text-decoration-color: var(--accent-border);
+  text-underline-offset: 3px;
+}
+
+.btw-icon {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  color: var(--accent);
+}
+
+.btw-tag {
+  flex-shrink: 0;
+  color: var(--accent);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+.btw-question {
+  flex: 1;
+  min-width: 0;
+  color: var(--fg-muted);
+  font-size: 12.5px;
+  line-height: 1.45;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.btw-chevron {
+  flex-shrink: 0;
+  color: var(--fg-tertiary);
+  font-size: 12px;
+  line-height: 1;
+}
+
+.btw-actions {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+}
+
+.btw-pulse {
+  width: 6px;
+  height: 6px;
+  margin-right: 2px;
+  border-radius: 999px;
+  background: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 16%, transparent);
+  animation: btw-pulse 1.3s ease-in-out infinite;
+}
+
+@keyframes btw-pulse {
+  0%, 100% { opacity: 0.95; transform: scale(1); }
+  50% { opacity: 0.35; transform: scale(0.82); }
+}
+
+.btw-action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 22px;
+  min-width: 22px;
+  padding: 0 5px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--fg-tertiary);
+  font: inherit;
+  font-size: 11px;
+  line-height: 1;
+  cursor: pointer;
+  flex-shrink: 0;
+  opacity: 0;
+  transition: opacity var(--ease), background-color var(--ease), color var(--ease);
+}
+
+.btw-block:hover .btw-action-btn,
+.btw-action-btn:focus-visible {
+  opacity: 0.85;
+}
+
+.btw-action-btn:hover {
+  opacity: 1;
+  background: rgba(255, 255, 255, 0.07);
+  color: var(--fg-primary);
+}
+
+.btw-action-btn.btw-cancel-btn {
+  opacity: 0.68;
+  font-size: 15px;
+  font-weight: 400;
+}
+
+.btw-action-btn.btw-cancel-btn:hover {
+  opacity: 1;
+  color: var(--err);
+  background: color-mix(in srgb, var(--err) 12%, transparent);
+}
+
+.btw-action-btn[disabled],
+.btw-block:hover .btw-action-btn[disabled] {
+  opacity: 0.3;
+  cursor: not-allowed;
+}
+
+.btw-action-btn.is-copied {
+  color: var(--ok);
+  opacity: 1;
+}
+
+.btw-body {
+  margin-top: 5px;
+  min-width: 0;
+}
+
+.btw-answer {
+  color: #f7f3ea;
+  font-size: 13.5px;
+  line-height: 1.62;
+  overflow-wrap: anywhere;
+}
+
+.btw-answer > :first-child { margin-top: 0; }
+.btw-answer > :last-child { margin-bottom: 0; }
+
+.btw-answer.is-streaming > :last-child::after,
+.btw-answer.is-streaming:empty::after {
+  content: "";
+  display: inline-block;
+  width: 5px;
+  height: 13px;
+  margin-left: 3px;
+  vertical-align: -2px;
+  border-radius: 1.5px;
+  background: rgba(244, 239, 230, 0.72);
+  animation: omp-caret-blink 0.95s steps(2, start) infinite;
+}
+
+.btw-thinking {
+  color: var(--fg-tertiary);
+  font-size: 12.5px;
+  line-height: 1.62;
+  font-style: italic;
+}
+
+.btw-error {
+  margin-top: 5px;
+  color: color-mix(in srgb, var(--err) 82%, var(--fg-muted));
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.btw-note {
+  margin-top: 4px;
+  color: var(--fg-tertiary);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.btw-followups {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.btw-followups:empty { display: none; }
+
+.btw-followup {
+  margin-top: 9px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-subtle);
+  min-width: 0;
+}
+
+.btw-followup-q {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  color: var(--fg-muted);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.btw-followup-tag {
+  flex-shrink: 0;
+  color: var(--accent);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  opacity: 0.85;
+}
+
+.btw-followup-qtext { min-width: 0; }
+
+.btw-followup > .btw-answer {
+  margin-top: 4px;
+  font-size: 13px;
+}
+
 /* ---------- Composer (glass footer, live work line, stop/send) ---------- */
 
 .detail-bottom {
@@ -1758,10 +2037,91 @@ html, body {
 .composer-actions-row {
   display: flex;
   align-items: center;
-  justify-content: flex-end;
+  justify-content: space-between;
   gap: 6px;
   margin-top: 6px;
 }
+
+.composer-tools-left,
+.composer-tools-right {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.composer-tools-right { margin-left: auto; }
+
+.btw-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--fg-tertiary);
+  font: inherit;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color var(--ease), color var(--ease), border-color var(--ease);
+}
+
+.btw-toggle:hover {
+  background: rgba(255, 255, 255, 0.09);
+  color: var(--fg-primary);
+}
+
+.btw-toggle[aria-pressed="true"] {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent);
+}
+
+.btw-reply-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 22px;
+  padding: 0 3px 0 8px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 11px;
+  line-height: 1;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.btw-reply-pill > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.btw-reply-clear {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.btw-reply-clear:hover { background: color-mix(in srgb, var(--accent) 18%, transparent); }
 
 .composer-bar {
   display: flex;
@@ -1813,6 +2173,7 @@ html, body {
 }
 
 .composer-meta-line:empty { display: none; }
+.composer-meta-line.is-info { color: var(--fg-muted); }
 .composer-meta-line .fallback-tag { font-size: 9.5px; line-height: 14px; }
 .meta-sep { color: rgba(244, 239, 230, 0.24); flex-shrink: 0; }
 .meta-cwd { font-family: var(--font-mono); overflow: hidden; text-overflow: ellipsis; }
@@ -2655,7 +3016,10 @@ details[open] > summary > .disclosure-caret { transform: rotate(90deg); }
   .work-spinner,
   .msg-tool.is-running .tool-marker::after,
   .msg-assistant.is-streaming > .assistant-body > :last-child::after,
-  .msg-thinking-body.is-streaming::after {
+  .msg-thinking-body.is-streaming::after,
+  .btw-pulse,
+  .btw-answer.is-streaming > :last-child::after,
+  .btw-answer.is-streaming:empty::after {
     animation: none;
   }
 }

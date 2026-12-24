@@ -29,6 +29,7 @@
 - **通用多 Provider，零重复配置 Key** — 只要在本地 `omp` 完成登录或配置（`omp login`、环境变量或 `~/.omp/agent/models.yml`），Anthropic Claude、OpenAI Codex、GitHub Copilot、OpenCode Go、DeepSeek、Gemini、OpenRouter、本地 Ollama 等均会自动识别；插件本身不保存任何明文 API Key。
 - **统一全局并发池** — `omp_run`、`omp_run_parallel`、`omp_start` 与侧边栏直接发起的任务共享同一套并发池（默认 `16`），超额自动排队，支持异步等待与整棵进程树清理。
 - **无边框排版时间轴与行内红绿 Diff** — 在 Antigravity 侧边栏实时查看流式斜体 Markdown 思考过程与跳秒计时、工具图标聚合条、`edit`/`write` 行内红绿 Diff 对比，以及单次遥测数据（`in / out / cache / ttft / tok/s`）。
+- **运行中实时纠偏与 `/btw` 旁路提问** — 原生支持 `omp --mode rpc`：运行中可直接插话纠偏（`steer`），也可用 Tern 框式无边框 `/btw` 旁路提问，不打扰主任务、不写入主会话。
 - **实时模型与回退感知** — 运行中若触发 `omp` 自动回退切换模型（如地区受限或限流），侧边栏几秒内即可实时刷新为真实执行模型，并附上紧凑 `回退` 标签与居中切换胶囊。
 - **原生多套餐额度 & AGY 壁纸同步** — 通过 `omp usage --json --redact` 自动汇总本机所有受支持的订阅套餐额度（纯按量或本地模型自动隐藏不占位）；同时在本地运行时读取当前 Antigravity 主题配色与壁纸，让侧栏视觉无缝融入主界面。
 - **Prompt Cache 友好 · 零运行时依赖** — 纯外部 CLI 进程桥，不修改 `omp` 底层与请求前缀；服务端仅使用 Node.js 内置模块（含 `node:sqlite`），安装目录无需 `node_modules`。
@@ -111,7 +112,7 @@ omp login          # 登录订阅/OAuth 账号（Claude、Codex、Copilot、Open
 
 ## MCP 工具
 
-桥接器向 Antigravity 模型暴露 6 个工具（侧边栏内部交互工具均标记为 `_meta.ui.visibility: ["app"]`，对模型隐藏）：
+桥接器向 Antigravity 模型暴露 8 个工具（侧边栏内部交互工具均标记为 `_meta.ui.visibility: ["app"]`，对模型隐藏）：
 
 | 工具 | 常用参数 | 用途 |
 | :--- | :--- | :--- |
@@ -121,6 +122,8 @@ omp login          # 登录订阅/OAuth 账号（Claude、Codex、Copilot、Open
 | `omp_start` | `task`, `cwd`, `session_id?`, `timeout?` | 启动后台异步任务并立即返回 `job_id`。 |
 | `omp_wait` | `job_id` / `job_ids[]`, `wait_timeout?` | 等待一个或多个后台任务完成（等待超时不会取消正在运行的任务）。 |
 | `omp_cancel` | `job_id` / `run_id` | 取消运行中的任务并终止整棵子进程树。 |
+| `omp_steer` | `job_id` / `run_id`, `message` | 向运行中的任务注入实时纠偏指令，不中断当前进程。 |
+| `omp_btw` | `job_id` / `run_id` / `session_id?`, `cwd?`, `question`, `record_id?` | 发起原生 `/btw` 旁路提问，复用会话上下文与 prompt cache，不打断任务也不污染主会话历史（勿用于轮询进度）。 |
 
 `omp_start` 支持单任务与 `tasks` 批量后台派发；配合后台终端进程运行 `node wait-run.mjs <job_id...>` 等待，可实现不锁死对话框、零额度休眠并在完成时自动唤醒主模型。
 
@@ -152,7 +155,7 @@ flowchart LR
         TERM["外部终端 / Tern<br/>omp --resume session_id"]
     end
 
-    AI -->|"6 个 MCP 工具"| MCP
+    AI -->|"8 个 MCP 工具"| MCP
     PANEL -->|"App-only 工具"| MCP
     MCP --> POOL
     MCP --> STORE

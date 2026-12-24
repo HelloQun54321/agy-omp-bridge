@@ -107,6 +107,15 @@ interface ThemeInfo {
 
 type ToolKind = 'read' | 'search' | 'edit' | 'write' | 'bash' | 'web' | 'other';
 
+interface RawBtwFollowUp {
+  question?: string;
+  answer?: string;
+  status?: string;
+  error?: string | null;
+  createdAt?: number;
+  updatedAt?: number;
+}
+
 interface RawEvent {
   id?: string;
   ts?: number;
@@ -136,6 +145,14 @@ interface RawEvent {
   fallback?: boolean;
   reason?: string;
   diff?: string;
+  // Steer / btw side-question events
+  recordId?: string | null;
+  question?: string;
+  answer?: string;
+  error?: string | null;
+  followUps?: RawBtwFollowUp[];
+  updatedAt?: number;
+  rev?: number;
 }
 
 interface NormalizedToolStep {
@@ -181,6 +198,15 @@ interface AssistantSegment {
   telemetry: string | null;
 }
 
+interface NormalizedBtwFollowUp {
+  question: string;
+  answer: string;
+  status: string;
+  error: string | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
 type RenderSegment =
   | { key: string; kind: 'user'; text: string }
   | {
@@ -194,7 +220,21 @@ type RenderSegment =
   | AssistantSegment
   | { key: string; kind: 'model'; title: string; text: string; from?: string; to?: string; fallback?: boolean; reason?: string }
   | { key: string; kind: 'retry'; status: string; attempt?: number; maxAttempts?: number; text: string }
-  | { key: string; kind: 'error'; text: string };
+  | { key: string; kind: 'error'; text: string }
+  | { key: string; kind: 'steer'; text: string }
+  | {
+      key: string;
+      kind: 'btw';
+      eventId: string;
+      recordId: string | null;
+      question: string;
+      answer: string;
+      status: string;
+      error: string | null;
+      followUps: NormalizedBtwFollowUp[];
+      updatedAt: number;
+      collapseKey: string;
+    };
 
 type Lang = 'zh' | 'en';
 
@@ -209,7 +249,27 @@ const I18N = {
     groupRunning: '运行中',
     groupHistory: '历史记录',
     newPlaceholder: '让 omp 执行任务（0 AGY Token）…',
-    followupPlaceholder: '继续追问或下达下一步指令...',
+    followupPlaceholderIdle: '继续追问，或输入 /btw 旁路提问…',
+    followupPlaceholderRunning: '运行中可直接插话纠偏，或输入 /btw 旁路提问…',
+    followupPlaceholderBtw: '输入旁路问题（不打扰主任务、不写入主会话）…',
+    sendTitle: '发送 (Enter)',
+    steerSendTitle: '插话纠偏 (Enter)',
+    btwSendTitle: '旁路提问 (Enter)',
+    btwToggleTitle: '切换 btw 旁路提问模式',
+    btwTag: 'btw',
+    btwThinking: '思考中…',
+    btwCancelTitle: '取消旁路提问',
+    btwFollowupAction: '追问',
+    btwFollowupTitle: '针对这条旁路回答继续追问',
+    btwFollowupPill: 'btw 追问',
+    btwFollowupClear: '取消 btw 追问',
+    btwEmptyQuestion: '请输入旁路问题',
+    btwQueuedHint: '排队中暂不支持插话，可先输入 /btw 旁路提问，或等待任务启动',
+    btwCancelledNote: '已取消',
+    btwInterruptedNote: '已中断',
+    btwFailedNote: '旁路提问失败',
+    steerFailedNote: '插话纠偏失败',
+    steerLabel: '插话',
     stop: '停止',
     refreshQuota: '刷新额度',
     quotaHeading: '订阅额度',
@@ -295,7 +355,27 @@ const I18N = {
     groupRunning: 'Running',
     groupHistory: 'History',
     newPlaceholder: 'Ask omp to run a task…',
-    followupPlaceholder: 'What are we cooking?',
+    followupPlaceholderIdle: 'Send follow-up, or /btw for a side question…',
+    followupPlaceholderRunning: 'Steer while running, or /btw for a side question…',
+    followupPlaceholderBtw: 'Ask a side question (does not interrupt or pollute main session)…',
+    sendTitle: 'Send (Enter)',
+    steerSendTitle: 'Steer (Enter)',
+    btwSendTitle: 'Ask side question (Enter)',
+    btwToggleTitle: 'Toggle btw side-question mode',
+    btwTag: 'btw',
+    btwThinking: 'Thinking…',
+    btwCancelTitle: 'Cancel side question',
+    btwFollowupAction: 'Follow up',
+    btwFollowupTitle: 'Ask a follow-up on this side answer',
+    btwFollowupPill: 'btw follow-up',
+    btwFollowupClear: 'Clear btw follow-up',
+    btwEmptyQuestion: 'Enter a side question',
+    btwQueuedHint: 'Steering is unavailable while queued — use /btw or wait until it starts',
+    btwCancelledNote: 'Cancelled',
+    btwInterruptedNote: 'Interrupted',
+    btwFailedNote: 'Side question failed',
+    steerFailedNote: 'Steer failed',
+    steerLabel: 'Steer',
     stop: 'Stop',
     refreshQuota: 'Refresh quota',
     quotaHeading: 'Subscription Quota',
@@ -389,6 +469,11 @@ let pollInFlight = false;
 let detailPollTick = 0;
 let newRunSubmitting = false;
 let followupSubmitting = false;
+let btwMode = false;
+let replyBtwRecordId: string | null = null;
+let btwPollUntil = 0;
+const collapsedBtwKeys = new Set<string>();
+const btwCancelPending = new Set<string>();
 
 let inlineStatusTimer: number | null = null;
 let saveBtnTimer: number | null = null;
@@ -419,6 +504,7 @@ const userFoldPref = new Map<string, boolean>();
 const diffExpandPref = new Map<string, boolean>();
 const segmentElMap = new Map<string, HTMLElement>();
 const renderedMarkdownMap = new WeakMap<HTMLElement, string>();
+const btwSegByEl = new WeakMap<HTMLElement, Extract<RenderSegment, { kind: 'btw' }>>();
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const t = () => I18N[lang];
@@ -697,7 +783,7 @@ function flashButtonText(btnId: string, tempText: string, restoreText: () => str
 function renderDetailMetaLine(r: any) {
   const el = document.getElementById('detail-composer-hint');
   if (!el) return;
-  if (el.classList.contains('is-err')) return;
+  if (el.classList.contains('is-err') || el.classList.contains('is-info')) return;
   if (!r) {
     el.innerHTML = '';
     return;
@@ -730,17 +816,32 @@ function showInlineError(msg: string) {
   if (selectedRunId) {
     const el = document.getElementById('detail-composer-hint');
     if (!el) return;
+    el.classList.remove('is-info');
     el.textContent = msg;
     el.classList.add('is-err');
     if (inlineStatusTimer) clearTimeout(inlineStatusTimer);
     inlineStatusTimer = window.setTimeout(() => {
-      el.classList.remove('is-err');
+      el.classList.remove('is-err', 'is-info');
       if (currentDetailRun) renderDetailMetaLine(currentDetailRun);
       else el.textContent = '';
     }, 4500);
     return;
   }
   console.error('[omp-bridge]', msg);
+}
+
+function showComposerHint(msg: string) {
+  const el = document.getElementById('detail-composer-hint');
+  if (!el) return;
+  el.classList.remove('is-err');
+  el.textContent = msg;
+  el.classList.add('is-info');
+  clearTimeout(inlineStatusTimer ?? undefined);
+  inlineStatusTimer = window.setTimeout(() => {
+    el.classList.remove('is-err', 'is-info');
+    if (currentDetailRun) renderDetailMetaLine(currentDetailRun);
+    else el.textContent = '';
+  }, 4500);
 }
 
 // ---------- AGY theme wallpaper (optional tool, never polled) ----------
@@ -1031,7 +1132,7 @@ function applyLabels() {
   $('new-run-cancel').textContent = L.cancel;
   $('agents-empty-title').textContent = L.emptyRuns;
   $<HTMLTextAreaElement>('new-run-task').placeholder = L.newPlaceholder;
-  $<HTMLTextAreaElement>('followup-input').placeholder = L.followupPlaceholder;
+  updateComposerState();
   const stopBtn = $('detail-stop-btn');
   stopBtn.title = L.stop;
   stopBtn.setAttribute('aria-label', L.stop);
@@ -1447,6 +1548,8 @@ function renderRunsList(runs: any[]) {
 
 const TOOL_KINDS: ToolKind[] = ['read', 'search', 'edit', 'write', 'bash', 'web', 'other'];
 
+const ICON_BTW =
+  '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.1 3.8h9.8a1 1 0 0 1 1 1v5a1 1 0 0 1-1 1H7.5L4.7 13v-2.2H3.1a1 1 0 0 1-1-1v-5a1 1 0 0 1 1-1Z"/><path d="M5.2 6.5h5.6M5.2 8.6h3.6"/></svg>';
 const ICON_BRAIN =
   '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6.2 2.8c-1.5 0-2.6 1.1-2.6 2.5 0 .4.1.8.3 1.1-.8.4-1.3 1.2-1.3 2.1 0 1.3 1 2.3 2.3 2.4.2 1.2 1.2 2.1 2.5 2.1.7 0 1.3-.3 1.8-.8V4.1c-.5-.8-1.4-1.3-2.2-1.3Z"/><path d="M9.8 2.8c1.5 0 2.6 1.1 2.6 2.5 0 .4-.1.8-.3 1.1.8.4 1.3 1.2 1.3 2.1 0 1.3-1 2.3-2.3 2.4-.2 1.2-1.2 2.1-2.5 2.1-.7 0-1.3-.3-1.8-.8V4.1c.5-.8 1.4-1.3 2.2-1.3Z"/><path d="M8 4.4v6.8"/></svg>';
 const ICON_COPY =
@@ -1880,7 +1983,28 @@ function buildDetailSegments(r: any, rawEvents: RawEvent[]): RenderSegment[] {
   type NormText = { kind: 'text'; key: string; text: string };
   type NormModel = { kind: 'model'; key: string; title: string; text: string; from?: string; to?: string; fallback?: boolean; reason?: string };
   type NormRetry = { kind: 'retry'; key: string; status: string; attempt?: number; maxAttempts?: number; text: string };
-  type Norm = NormUser | NormThinking | NormTool | NormText | NormModel | NormRetry;
+  type NormSteer = { kind: 'steer'; key: string; text: string };
+  type NormBtw = {
+    kind: 'btw';
+    key: string;
+    eventId: string;
+    recordId: string | null;
+    question: string;
+    answer: string;
+    status: string;
+    error: string | null;
+    followUps: NormalizedBtwFollowUp[];
+    updatedAt: number;
+  };
+  type Norm =
+    | NormUser
+    | NormThinking
+    | NormTool
+    | NormText
+    | NormModel
+    | NormRetry
+    | NormSteer
+    | NormBtw;
 
   const normalized: Norm[] = [];
   const hasExplicitUser = rawEvents.some((e) => e && e.kind === 'user');
@@ -2074,6 +2198,53 @@ function buildDetailSegments(r: any, rawEvents: RawEvent[]): RenderSegment[] {
       });
       continue;
     }
+
+    if (ev.kind === 'steer') {
+      const txt = String(ev.text || '').trim();
+      if (txt) normalized.push({ kind: 'steer', key: `steer-${evKey}`, text: txt });
+      continue;
+    }
+
+    if (ev.kind === 'btw') {
+      const recordId =
+        ev.recordId !== undefined && ev.recordId !== null && String(ev.recordId) !== ''
+          ? String(ev.recordId)
+          : null;
+      const rawFollowUps = Array.isArray(ev.followUps) ? ev.followUps : [];
+      const followUps: NormalizedBtwFollowUp[] = rawFollowUps
+        .filter((it) => it && typeof it === 'object')
+        .map((it) => {
+          const createdAt =
+            typeof it.createdAt === 'number' && Number.isFinite(it.createdAt) ? it.createdAt : 0;
+          const updatedAt =
+            typeof it.updatedAt === 'number' && Number.isFinite(it.updatedAt)
+              ? it.updatedAt
+              : createdAt;
+          return {
+            question: String(it.question || ''),
+            answer: String(it.answer || ''),
+            status: typeof it.status === 'string' && it.status ? it.status : 'running',
+            error: it.error !== undefined && it.error !== null && it.error !== '' ? String(it.error) : null,
+            createdAt,
+            updatedAt,
+          };
+        });
+      const status = typeof ev.status === 'string' && ev.status ? ev.status : 'running';
+      normalized.push({
+        kind: 'btw',
+        key: `btw-${evKey}`,
+        eventId: String(ev.id || evKey),
+        recordId,
+        question: String(ev.question || ''),
+        answer: String(ev.answer || ''),
+        status,
+        error: ev.error !== undefined && ev.error !== null && ev.error !== '' ? String(ev.error) : null,
+        followUps,
+        updatedAt:
+          typeof ev.updatedAt === 'number' && Number.isFinite(ev.updatedAt) ? ev.updatedAt : 0,
+      });
+      continue;
+    }
   }
 
   // Pass 2: Group adjacent thinking/tools into stages, keep other events in order
@@ -2093,9 +2264,19 @@ function buildDetailSegments(r: any, rawEvents: RawEvent[]): RenderSegment[] {
     pending = [];
   };
 
+  // Tail btw/steer annotations must not break the live streaming state of the main timeline.
+  let lastMainIdx = -1;
+  for (let i = normalized.length - 1; i >= 0; i--) {
+    const kind = normalized[i].kind;
+    if (kind !== 'steer' && kind !== 'btw') {
+      lastMainIdx = i;
+      break;
+    }
+  }
+
   for (let i = 0; i < normalized.length; i++) {
     const item = normalized[i];
-    const isLast = i === normalized.length - 1;
+    const isLast = i === lastMainIdx;
     if (item.kind === 'user') {
       flushSteps(false);
       segments.push({ key: item.key, kind: 'user', text: item.text });
@@ -2118,6 +2299,24 @@ function buildDetailSegments(r: any, rawEvents: RawEvent[]): RenderSegment[] {
     } else if (item.kind === 'retry') {
       flushSteps(false);
       segments.push({ key: item.key, kind: 'retry', status: item.status, attempt: item.attempt, maxAttempts: item.maxAttempts, text: item.text });
+    } else if (item.kind === 'steer') {
+      flushSteps(false);
+      segments.push({ key: item.key, kind: 'steer', text: item.text });
+    } else if (item.kind === 'btw') {
+      flushSteps(false);
+      segments.push({
+        key: item.key,
+        kind: 'btw',
+        eventId: item.eventId,
+        recordId: item.recordId,
+        question: item.question,
+        answer: item.answer,
+        status: item.status,
+        error: item.error,
+        followUps: item.followUps,
+        updatedAt: item.updatedAt,
+        collapseKey: item.recordId || item.eventId,
+      });
     } else if (item.kind === 'text') {
       flushSteps(false);
       segments.push({
@@ -2225,6 +2424,16 @@ function itemSignature(item: StepItem): string {
 function segmentSignature(seg: RenderSegment): string {
   if (seg.kind === 'user') return `u:${seg.key}:${seg.text.length}:${seg.text.slice(-24)}`;
   if (seg.kind === 'error') return `e:${seg.key}:${seg.text.length}:${seg.text.slice(-24)}`;
+  if (seg.kind === 'steer') return `st:${seg.key}:${seg.text.length}:${seg.text.slice(-24)}`;
+  if (seg.kind === 'btw') {
+    const fuSig = seg.followUps
+      .map(
+        (f) =>
+          `${f.status}:${f.question.length}:${f.question.slice(-16)}:${f.answer.length}:${f.answer.slice(-24)}:${f.error || ''}:${f.updatedAt}`
+      )
+      .join(',');
+    return `bt:${seg.key}:${seg.status}:${seg.recordId || ''}:${seg.question.length}:${seg.question.slice(-24)}:${seg.answer.length}:${seg.answer.slice(-32)}:${seg.error || ''}:${seg.updatedAt}:${fuSig}`;
+  }
   if (seg.kind === 'assistant') {
     return `a:${seg.key}:${seg.isStreaming ? 1 : 0}:${seg.telemetry || ''}:${seg.text.length}:${seg.text.slice(-24)}`;
   }
@@ -2382,6 +2591,376 @@ function applyAssistantEl(el: HTMLElement, seg: AssistantSegment) {
   } else if (tel) {
     tel.remove();
   }
+}
+
+// ---------- Steer & Tern-style btw side-question timeline nodes ----------
+
+type BtwSegment = Extract<RenderSegment, { kind: 'btw' }>;
+type SteerSegment = Extract<RenderSegment, { kind: 'steer' }>;
+
+function isBtwRunning(seg: { status: string; followUps: NormalizedBtwFollowUp[] }): boolean {
+  return seg.status === 'running' || seg.followUps.some((f) => f.status === 'running');
+}
+
+function btwCopyText(seg: BtwSegment): string {
+  const parts: string[] = [];
+  if (seg.answer) parts.push(seg.answer);
+  for (const fu of seg.followUps) {
+    if (fu.question) parts.push(`${t().btwFollowupPill}: ${fu.question}`);
+    if (fu.answer) parts.push(fu.answer);
+  }
+  return parts.join('\n\n');
+}
+
+function applySteerEl(el: HTMLElement, seg: SteerSegment) {
+  el.className = 'steer-event';
+  el.dataset.segKey = seg.key;
+  let label = el.querySelector<HTMLElement>('.steer-label');
+  let text = el.querySelector<HTMLElement>('.steer-text');
+  if (!label || !text) {
+    const arrow = document.createElement('span');
+    arrow.className = 'steer-arrow';
+    arrow.setAttribute('aria-hidden', 'true');
+    arrow.textContent = '↳';
+    label = document.createElement('span');
+    label.className = 'steer-label';
+    text = document.createElement('span');
+    text.className = 'steer-text';
+    el.replaceChildren(arrow, label, text);
+  }
+  if (label) label.textContent = t().steerLabel;
+  if (text && renderedMarkdownMap.get(text) !== seg.text) {
+    text.textContent = seg.text;
+    renderedMarkdownMap.set(text, seg.text);
+  }
+}
+
+function applyBtwFold(el: HTMLElement, seg: BtwSegment) {
+  const collapsed = collapsedBtwKeys.has(seg.collapseKey);
+  const toggle = el.querySelector<HTMLButtonElement>(':scope > .btw-header .btw-head-toggle');
+  const body = el.querySelector<HTMLElement>(':scope > .btw-body');
+  const chevron = el.querySelector<HTMLElement>(':scope > .btw-header .btw-chevron');
+  if (toggle) toggle.setAttribute('aria-expanded', String(!collapsed));
+  if (body) body.hidden = collapsed;
+  if (chevron) chevron.textContent = collapsed ? '›' : '⌄';
+}
+
+function ensureBtwSkeleton(el: HTMLElement) {
+  if (el.querySelector<HTMLElement>(':scope > .btw-header')) return;
+  const header = document.createElement('div');
+  header.className = 'btw-header';
+
+  const toggle = document.createElement('button');
+  toggle.type = 'button';
+  toggle.className = 'btw-head-toggle';
+  toggle.onclick = () => {
+    const seg = btwSegByEl.get(el);
+    if (!seg) return;
+    if (collapsedBtwKeys.has(seg.collapseKey)) collapsedBtwKeys.delete(seg.collapseKey);
+    else collapsedBtwKeys.add(seg.collapseKey);
+    applyBtwFold(el, seg);
+  };
+
+  const icon = document.createElement('span');
+  icon.className = 'btw-icon';
+  icon.innerHTML = ICON_BTW;
+  const tag = document.createElement('span');
+  tag.className = 'btw-tag';
+  const question = document.createElement('span');
+  question.className = 'btw-question';
+  const chevron = document.createElement('span');
+  chevron.className = 'btw-chevron';
+  chevron.setAttribute('aria-hidden', 'true');
+  toggle.append(icon, tag, question, chevron);
+
+  const actions = document.createElement('div');
+  actions.className = 'btw-actions';
+  header.append(toggle, actions);
+
+  const body = document.createElement('div');
+  body.className = 'btw-body';
+  const answer = document.createElement('div');
+  answer.className = 'btw-answer assistant-body';
+  const thinking = document.createElement('div');
+  thinking.className = 'btw-thinking';
+  thinking.hidden = true;
+  const error = document.createElement('div');
+  error.className = 'btw-error';
+  error.hidden = true;
+  const note = document.createElement('div');
+  note.className = 'btw-note';
+  note.hidden = true;
+  const followUps = document.createElement('div');
+  followUps.className = 'btw-followups';
+  body.append(answer, thinking, error, note, followUps);
+
+  el.replaceChildren(header, body);
+}
+
+function applyBtwAnswerBody(answerEl: HTMLElement, answer: string, running: boolean) {
+  answerEl.classList.toggle('is-streaming', running && Boolean(answer));
+  if (answer) {
+    answerEl.hidden = false;
+    if (renderedMarkdownMap.get(answerEl) !== answer) {
+      renderMarkdownInto(answerEl, answer);
+      renderedMarkdownMap.set(answerEl, answer);
+    }
+  } else {
+    answerEl.hidden = true;
+    if (renderedMarkdownMap.get(answerEl) !== '') {
+      answerEl.textContent = '';
+      renderedMarkdownMap.set(answerEl, '');
+    }
+  }
+}
+
+function btwStatusNote(status: string, hasAnswer: boolean, hasError: boolean, running: boolean): string {
+  if (running || hasAnswer || hasError) return '';
+  if (status === 'cancelled') return t().btwCancelledNote;
+  if (status === 'interrupted') return t().btwInterruptedNote;
+  if (status === 'error' || status === 'failed') return t().btwFailedNote;
+  return '';
+}
+
+function startBtwFollowupFromEl(el: HTMLElement) {
+  const seg = btwSegByEl.get(el);
+  if (!seg || !seg.recordId) return;
+  btwMode = true;
+  replyBtwRecordId = seg.recordId;
+  updateComposerState();
+  $<HTMLTextAreaElement>('followup-input').focus();
+}
+
+async function cancelBtwFromEl(el: HTMLElement, btn: HTMLButtonElement) {
+  const seg = btwSegByEl.get(el);
+  const runId = currentDetailRun?.id || selectedRunId;
+  if (!seg || !runId) return;
+  if (btwCancelPending.has(seg.collapseKey)) return;
+  btwCancelPending.add(seg.collapseKey);
+  btn.disabled = true;
+  btwPollUntil = Math.max(btwPollUntil, Date.now() + 12000);
+  try {
+    const res = await callTool<{ ok?: boolean; cancelled?: boolean; error?: string }>(
+      'omp_ui_run_btw_cancel',
+      {
+        run_id: String(runId),
+        ...(seg.recordId ? { record_id: seg.recordId } : {}),
+      }
+    );
+    if (selectedRunId === String(runId)) {
+      if (res && (res.ok === false || res.error)) {
+        showInlineError(res.error || t().btwFailedNote);
+      }
+      await refreshDetail();
+      scheduleNextPoll();
+    }
+  } catch (err: unknown) {
+    if (selectedRunId === String(runId)) {
+      showInlineError(err instanceof Error ? err.message : String(err));
+    }
+  } finally {
+    btwCancelPending.delete(seg.collapseKey);
+    const currentEl = segmentElMap.get(seg.key);
+    const currentSeg = currentEl ? btwSegByEl.get(currentEl) : undefined;
+    if (currentEl && currentSeg) applyBtwActions(currentEl, currentSeg);
+    else btn.disabled = false;
+  }
+}
+
+function applyBtwActions(el: HTMLElement, seg: BtwSegment) {
+  const actions = el.querySelector<HTMLElement>(':scope > .btw-header > .btw-actions');
+  if (!actions) return;
+  const running = isBtwRunning(seg);
+  const hasCopyable = Boolean(seg.answer) || seg.followUps.some((f) => Boolean(f.answer));
+  const actionSig = `${running ? 1 : 0}|${seg.recordId ? 1 : 0}|${hasCopyable ? 1 : 0}|${lang}`;
+  if (actions.dataset.sig === actionSig) {
+    const cancelBtn = actions.querySelector<HTMLButtonElement>('.btw-cancel-btn');
+    if (cancelBtn) cancelBtn.disabled = btwCancelPending.has(seg.collapseKey);
+    return;
+  }
+  actions.dataset.sig = actionSig;
+  actions.textContent = '';
+
+  if (running) {
+    const pulse = document.createElement('span');
+    pulse.className = 'btw-pulse';
+    pulse.setAttribute('aria-hidden', 'true');
+    const cancel = document.createElement('button');
+    cancel.type = 'button';
+    cancel.className = 'btw-action-btn btw-cancel-btn';
+    cancel.textContent = '×';
+    cancel.title = t().btwCancelTitle;
+    cancel.setAttribute('aria-label', t().btwCancelTitle);
+    cancel.disabled = btwCancelPending.has(seg.collapseKey);
+    cancel.onclick = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      void cancelBtwFromEl(el, cancel);
+    };
+    actions.append(pulse, cancel);
+    return;
+  }
+
+  if (seg.recordId) {
+    const followBtn = document.createElement('button');
+    followBtn.type = 'button';
+    followBtn.className = 'btw-action-btn btw-followup-btn';
+    followBtn.textContent = t().btwFollowupAction;
+    followBtn.title = t().btwFollowupTitle;
+    followBtn.setAttribute('aria-label', t().btwFollowupTitle);
+    followBtn.onclick = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      startBtwFollowupFromEl(el);
+    };
+    actions.append(followBtn);
+  }
+
+  if (hasCopyable) {
+    const copy = document.createElement('button');
+    copy.type = 'button';
+    copy.className = 'btw-action-btn btw-copy-btn';
+    copy.innerHTML = ICON_COPY;
+    copy.title = t().copy;
+    copy.setAttribute('aria-label', t().copy);
+    copy.onclick = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const cur = btwSegByEl.get(el);
+      if (cur) void copyText(btwCopyText(cur), copy);
+    };
+    actions.append(copy);
+  }
+}
+
+function createBtwFollowUpEl(): HTMLElement {
+  const row = document.createElement('div');
+  row.className = 'btw-followup';
+  const q = document.createElement('div');
+  q.className = 'btw-followup-q';
+  const tag = document.createElement('span');
+  tag.className = 'btw-followup-tag';
+  const qtext = document.createElement('span');
+  qtext.className = 'btw-followup-qtext';
+  q.append(tag, qtext);
+  const answer = document.createElement('div');
+  answer.className = 'btw-answer assistant-body';
+  const thinking = document.createElement('div');
+  thinking.className = 'btw-thinking';
+  thinking.hidden = true;
+  const error = document.createElement('div');
+  error.className = 'btw-error';
+  error.hidden = true;
+  const note = document.createElement('div');
+  note.className = 'btw-note';
+  note.hidden = true;
+  row.append(q, answer, thinking, error, note);
+  return row;
+}
+
+function applyBtwFollowUpEl(row: HTMLElement, fu: NormalizedBtwFollowUp) {
+  const tag = row.querySelector<HTMLElement>('.btw-followup-tag');
+  if (tag) tag.textContent = t().btwFollowupPill;
+  const qtext = row.querySelector<HTMLElement>('.btw-followup-qtext');
+  if (qtext) qtext.textContent = fu.question;
+  const running = fu.status === 'running';
+
+  const answerEl = row.querySelector<HTMLElement>(':scope > .btw-answer');
+  if (answerEl) applyBtwAnswerBody(answerEl, fu.answer, running);
+
+  const thinkingEl = row.querySelector<HTMLElement>(':scope > .btw-thinking');
+  if (thinkingEl) {
+    const show = running && !fu.answer;
+    thinkingEl.hidden = !show;
+    if (show) thinkingEl.textContent = t().btwThinking;
+  }
+
+  const errorEl = row.querySelector<HTMLElement>(':scope > .btw-error');
+  if (errorEl) {
+    const hasErr = Boolean(fu.error);
+    errorEl.hidden = !hasErr;
+    errorEl.textContent = hasErr ? String(fu.error) : '';
+  }
+
+  const noteEl = row.querySelector<HTMLElement>(':scope > .btw-note');
+  if (noteEl) {
+    const note = btwStatusNote(fu.status, Boolean(fu.answer), Boolean(fu.error), running);
+    noteEl.hidden = !note;
+    noteEl.textContent = note;
+  }
+}
+
+function applyBtwFollowUps(el: HTMLElement, seg: BtwSegment) {
+  const wrap = el.querySelector<HTMLElement>(':scope > .btw-body > .btw-followups');
+  if (!wrap) return;
+  const list = seg.followUps;
+  const sig = `${lang}|${list
+    .map(
+      (f) =>
+        `${f.status}:${f.question.length}:${f.question.slice(-16)}:${f.answer.length}:${f.answer.slice(-24)}:${f.error || ''}:${f.updatedAt}`
+    )
+    .join('|')}`;
+  if (wrap.dataset.fuSig === sig) return;
+  wrap.dataset.fuSig = sig;
+  if (list.length === 0) {
+    wrap.textContent = '';
+    return;
+  }
+  const existing = Array.from(wrap.children).filter((n): n is HTMLElement => n instanceof HTMLElement);
+  for (let i = 0; i < list.length; i++) {
+    let row = existing[i];
+    if (!row) {
+      row = createBtwFollowUpEl();
+      wrap.appendChild(row);
+    }
+    applyBtwFollowUpEl(row, list[i]);
+  }
+  for (let i = list.length; i < existing.length; i++) existing[i].remove();
+}
+
+function applyBtwEl(el: HTMLElement, seg: BtwSegment) {
+  const running = isBtwRunning(seg);
+  el.className = `btw-block${running ? ' is-running' : ''}`;
+  el.dataset.segKey = seg.key;
+  btwSegByEl.set(el, seg);
+  ensureBtwSkeleton(el);
+
+  const tag = el.querySelector<HTMLElement>(':scope > .btw-header .btw-tag');
+  if (tag) tag.textContent = t().btwTag;
+  const question = el.querySelector<HTMLElement>(':scope > .btw-header .btw-question');
+  if (question) {
+    question.textContent = seg.question || t().btwTag;
+    question.title = seg.question || '';
+  }
+
+  applyBtwActions(el, seg);
+  applyBtwFold(el, seg);
+
+  const answerEl = el.querySelector<HTMLElement>(':scope > .btw-body > .btw-answer');
+  if (answerEl) applyBtwAnswerBody(answerEl, seg.answer, running);
+
+  const thinkingEl = el.querySelector<HTMLElement>(':scope > .btw-body > .btw-thinking');
+  if (thinkingEl) {
+    const show = running && !seg.answer;
+    thinkingEl.hidden = !show;
+    if (show) thinkingEl.textContent = t().btwThinking;
+  }
+
+  const errorEl = el.querySelector<HTMLElement>(':scope > .btw-body > .btw-error');
+  if (errorEl) {
+    const hasErr = Boolean(seg.error);
+    errorEl.hidden = !hasErr;
+    errorEl.textContent = hasErr ? String(seg.error) : '';
+  }
+
+  const noteEl = el.querySelector<HTMLElement>(':scope > .btw-body > .btw-note');
+  if (noteEl) {
+    const note = btwStatusNote(seg.status, Boolean(seg.answer), Boolean(seg.error), running);
+    noteEl.hidden = !note;
+    noteEl.textContent = note;
+  }
+
+  applyBtwFollowUps(el, seg);
 }
 
 function applyThinkingEl(el: HTMLElement, item: NormalizedThinkingStep, force = false) {
@@ -2832,6 +3411,16 @@ function createSegmentEl(seg: RenderSegment): HTMLElement {
     applyUserEl(div, seg);
     return div;
   }
+  if (seg.kind === 'steer') {
+    const div = document.createElement('div');
+    applySteerEl(div, seg);
+    return div;
+  }
+  if (seg.kind === 'btw') {
+    const div = document.createElement('div');
+    applyBtwEl(div, seg);
+    return div;
+  }
   if (seg.kind === 'error') {
     const div = document.createElement('div');
     div.className = 'msg-error';
@@ -2877,6 +3466,14 @@ function createSegmentEl(seg: RenderSegment): HTMLElement {
 function patchSegmentEl(el: HTMLElement, seg: RenderSegment) {
   if (seg.kind === 'user') {
     applyUserEl(el, seg);
+    return;
+  }
+  if (seg.kind === 'steer') {
+    applySteerEl(el, seg);
+    return;
+  }
+  if (seg.kind === 'btw') {
+    applyBtwEl(el, seg);
     return;
   }
   if (seg.kind === 'assistant') {
@@ -2960,6 +3557,73 @@ function renderDetailIncremental(r: any, events: RawEvent[]) {
   syncLiveTimer();
 }
 
+// ---------- Composer mode routing (steer / btw / follow-up) ----------
+
+function resetDetailBtwState() {
+  btwMode = false;
+  replyBtwRecordId = null;
+  btwPollUntil = 0;
+  btwCancelPending.clear();
+}
+
+function hasActiveBtw(): boolean {
+  if (btwPollUntil > Date.now()) return true;
+  for (const ev of detailEventsCache) {
+    if (!ev || ev.kind !== 'btw') continue;
+    if (ev.status === 'running') return true;
+    if (Array.isArray(ev.followUps) && ev.followUps.some((f) => f && f.status === 'running')) return true;
+  }
+  return false;
+}
+
+function updateComposerState() {
+  const L = t();
+  const input = $<HTMLTextAreaElement>('followup-input');
+  const sendBtn = $<HTMLButtonElement>('followup-send-btn');
+  const btwToggle = $<HTMLButtonElement>('followup-btw-toggle');
+  if (!input || !sendBtn || !btwToggle) return;
+  const toggleLabel = document.getElementById('followup-btw-toggle-label');
+  const replyPill = document.getElementById('btw-reply-pill');
+  const replyText = document.getElementById('btw-reply-pill-text');
+  const replyClear = document.getElementById('btw-reply-clear');
+
+  const run = currentDetailRun;
+  const status = run && typeof run.status === 'string' ? run.status : '';
+  let placeholder = L.followupPlaceholderIdle;
+  let sendTitle = L.sendTitle;
+  if (btwMode) {
+    placeholder = L.followupPlaceholderBtw;
+    sendTitle = L.btwSendTitle;
+  } else if (status === 'running' || status === 'queued') {
+    placeholder = L.followupPlaceholderRunning;
+    sendTitle = status === 'running' ? L.steerSendTitle : L.sendTitle;
+  }
+  input.placeholder = placeholder;
+  sendBtn.title = sendTitle;
+  sendBtn.setAttribute('aria-label', sendTitle);
+  sendBtn.hidden = false;
+  btwToggle.setAttribute('aria-pressed', String(btwMode));
+  btwToggle.title = L.btwToggleTitle;
+  btwToggle.setAttribute('aria-label', L.btwToggleTitle);
+  if (toggleLabel) toggleLabel.textContent = L.btwTag;
+
+  if (replyPill) {
+    replyPill.hidden = !replyBtwRecordId;
+    if (replyText) replyText.textContent = L.btwFollowupPill;
+    if (replyBtwRecordId) replyPill.title = L.btwFollowupTitle;
+    else replyPill.removeAttribute('title');
+  }
+  if (replyClear) {
+    replyClear.title = L.btwFollowupClear;
+    replyClear.setAttribute('aria-label', L.btwFollowupClear);
+  }
+}
+
+function parseBtwSlashCommand(text: string): string | null {
+  const match = /^\/btw(?=\s|$)\s*([\s\S]*)$/.exec(text);
+  return match ? match[1].trim() : null;
+}
+
 // ---------- Live timers (100ms) ----------
 
 function isDetailLive(): boolean {
@@ -3012,8 +3676,10 @@ function syncLiveTimer() {
 
 function showListView() {
   resetDetailCache();
+  resetDetailBtwState();
   selectedRunId = null;
   currentDetailRun = null;
+  updateComposerState();
   lastDetailRunId = null;
   lastDetailSig = '';
   lastRenderedSegments = [];
@@ -3035,7 +3701,10 @@ function showListView() {
 
 async function openDetail(runId: string) {
   resetDetailCache();
+  resetDetailBtwState();
   selectedRunId = runId;
+  currentDetailRun = null;
+  updateComposerState();
   detailPollTick = 0;
   $('detail-messages').textContent = '';
   segmentElMap.clear();
@@ -3147,8 +3816,7 @@ async function refreshDetail(forceFull = false) {
     stopBtn.hidden = !isLive;
     stopBtn.title = t().stop;
     stopBtn.setAttribute('aria-label', t().stop);
-    $<HTMLButtonElement>('followup-send-btn').hidden = isLive;
-    $<HTMLTextAreaElement>('followup-input').placeholder = t().followupPlaceholder;
+    updateComposerState();
 
     const resumeBtn = $<HTMLButtonElement>('detail-resume-btn');
     if (r.sessionId) {
@@ -3256,13 +3924,13 @@ function scheduleNextPoll() {
   }
   if (document.hidden) return;
 
-  const detailActive = Boolean(
-    selectedRunId &&
-      activeTab === 'agents' &&
-      !$('agent-detail-view').hidden &&
-      currentDetailRun &&
-      (currentDetailRun.status === 'running' || currentDetailRun.status === 'queued')
+  const detailVisible = Boolean(
+    selectedRunId && activeTab === 'agents' && !$('agent-detail-view').hidden
   );
+  const mainLive = Boolean(
+    currentDetailRun && (currentDetailRun.status === 'running' || currentDetailRun.status === 'queued')
+  );
+  const detailActive = detailVisible && (mainLive || hasActiveBtw());
   if (detailActive) {
     pollTimer = window.setTimeout(() => {
       detailPollTick = (detailPollTick + 1) % 6;
@@ -3454,28 +4122,91 @@ $('detail-resume-btn').onclick = async () => {
 async function submitFollowup() {
   if (followupSubmitting) return;
   const input = $<HTMLTextAreaElement>('followup-input');
-  const task = input.value.trim();
-  if (!task || !currentDetailRun) return;
-  if (currentDetailRun.status === 'running' || currentDetailRun.status === 'queued') return;
+  const raw = input.value.trim();
+  if (!raw || !currentDetailRun) return;
+  const run = currentDetailRun;
+  const runId = String(run.id || selectedRunId || '');
+  if (!runId) return;
+
+  const slashQuestion = parseBtwSlashCommand(raw);
+  const isBtw = slashQuestion !== null || btwMode;
   const btn = $<HTMLButtonElement>('followup-send-btn');
+
+  if (isBtw) {
+    const question = slashQuestion !== null ? slashQuestion : raw;
+    if (!question) {
+      showInlineError(t().btwEmptyQuestion);
+      return;
+    }
+    followupSubmitting = true;
+    btn.disabled = true;
+    try {
+      const recordId = replyBtwRecordId;
+      const res = await callTool<{
+        ok?: boolean;
+        run_id?: string;
+        record_id?: string;
+        started?: boolean;
+        error?: string;
+      }>('omp_ui_run_btw', {
+        run_id: runId,
+        question,
+        ...(recordId ? { record_id: recordId } : {}),
+      });
+      if (res && (res.ok === false || res.error)) {
+        showInlineError(res.error || t().btwFailedNote);
+        return;
+      }
+      input.value = '';
+      if (recordId) replyBtwRecordId = null;
+      btwPollUntil = Date.now() + 12000;
+      document.getElementById('detail-composer-hint')?.classList.remove('is-err', 'is-info');
+      updateComposerState();
+      await refreshDetail();
+      scheduleNextPoll();
+    } catch (err: unknown) {
+      showInlineError(err instanceof Error ? err.message : String(err));
+    } finally {
+      followupSubmitting = false;
+      btn.disabled = false;
+    }
+    return;
+  }
+
+  if (run.status === 'queued') {
+    showComposerHint(t().btwQueuedHint);
+    return;
+  }
+
   followupSubmitting = true;
   btn.disabled = true;
   try {
-    await callTool<{ run_id: string }>('omp_ui_run_send', {
-      task,
-      run_id: currentDetailRun.id,
-      cwd: currentDetailRun.cwd || undefined,
-      model: currentDetailRun.model && !String(currentDetailRun.model).startsWith('(') ? currentDetailRun.model : undefined,
-      thinking: currentDetailRun.thinking || undefined,
-      permission_mode: currentDetailRun.permissionMode || undefined,
-      session_id: currentDetailRun.sessionId || undefined,
-    });
+    if (run.status === 'running') {
+      const res = await callTool<{ ok?: boolean; run_id?: string; error?: string }>(
+        'omp_ui_run_steer',
+        { run_id: runId, message: raw }
+      );
+      if (res && (res.ok === false || res.error)) {
+        showInlineError(res.error || t().steerFailedNote);
+        return;
+      }
+    } else {
+      await callTool<{ run_id: string }>('omp_ui_run_send', {
+        task: raw,
+        run_id: run.id,
+        cwd: run.cwd || undefined,
+        model: run.model && !String(run.model).startsWith('(') ? run.model : undefined,
+        thinking: run.thinking || undefined,
+        permission_mode: run.permissionMode || undefined,
+        session_id: run.sessionId || undefined,
+      });
+    }
     input.value = '';
-    document.getElementById('detail-composer-hint')?.classList.remove('is-err');
+    document.getElementById('detail-composer-hint')?.classList.remove('is-err', 'is-info');
     await refreshDetail();
     scheduleNextPoll();
-  } catch (err: any) {
-    showInlineError(err?.message || String(err));
+  } catch (err: unknown) {
+    showInlineError(err instanceof Error ? err.message : String(err));
   } finally {
     followupSubmitting = false;
     btn.disabled = false;
@@ -3483,6 +4214,19 @@ async function submitFollowup() {
 }
 
 $('followup-send-btn').onclick = () => void submitFollowup();
+
+$('followup-btw-toggle').onclick = () => {
+  btwMode = !btwMode;
+  if (!btwMode) replyBtwRecordId = null;
+  updateComposerState();
+  $<HTMLTextAreaElement>('followup-input').focus();
+};
+
+$('btw-reply-clear').onclick = () => {
+  replyBtwRecordId = null;
+  updateComposerState();
+  $<HTMLTextAreaElement>('followup-input').focus();
+};
 $('followup-input').addEventListener('keydown', (e: KeyboardEvent) => {
   if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
     e.preventDefault();

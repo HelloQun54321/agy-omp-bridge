@@ -28,8 +28,8 @@ import {
   formatSingleProgressMessage,
   formatWaitProgressMessage,
   resolveRunTimeout,
-  spawnOmpRun,
 } from './lib/omp-runner.mjs';
+import { RpcSessionPool } from './lib/omp-rpc.mjs';
 import { RunStore } from './lib/run-store.mjs';
 import { clampInt, resetUserSettings, resolveEffectiveSettings, writeUserSettings } from './lib/settings.mjs';
 import { launchTernResume, writeSystemClipboard } from './lib/tern-bin.mjs';
@@ -42,7 +42,8 @@ const APP_MIME = 'text/html;profile=mcp-app';
 
 const SERVER_INSTRUCTIONS = [
   'agy-omp-bridge connects Antigravity to local oh-my-pi (omp) headless workers and its configured model providers.',
-  'Only invoke omp_run, omp_run_parallel, omp_start, omp_wait, omp_cancel, or omp_list_models when the user asks to offload/delegate work to omp or cross-check with omp.',
+  'Only invoke omp_run, omp_run_parallel, omp_start, omp_wait, omp_cancel, omp_steer, omp_btw, or omp_list_models when the user asks to offload/delegate work to omp or cross-check with omp.',
+  'Use omp_steer only to inject mid-run corrective guidance into a running background/active omp job without interrupting its process, and omp_btw only for a zero-pollution side question against a running or recently finished omp session (reusing its context and prompt cache); never use omp_btw to poll progress.',
   'Use omp_list_models to inspect authenticated omp models and configured roles.',
   'Use omp_run for a single synchronous task; use omp_run_parallel to run 2+ independent tasks truly in parallel within one MCP call (you can mix any authenticated omp models, e.g. "provider/model-id"); for long tasks, use omp_start (single task or a tasks[] batch) and run its returned wait_command in the background (e.g. run_command with WaitMsBeforeAsync: 500) for non-blocking zero-token sleep and automatic wakeup, or use omp_wait / omp_cancel for status and cancellation.',
   'All workers share a single global concurrency pool (default 16, user-configurable with no hard upper cap; excess tasks queue automatically).',
@@ -53,6 +54,8 @@ const SERVER_INSTRUCTIONS = [
 
 const runStore = new RunStore();
 const titleQueue = createTitleQueue({ maxConcurrent: 4 });
+// Module-level RPC session pool (OMP_BRIDGE_RPC_KEEPALIVE_SEC is resolved inside the pool).
+const rpcPool = new RpcSessionPool();
 
 // Global concurrency pool shared across all omp_run, omp_run_parallel, omp_start, and UI runs
 let activeSlots = 0;
@@ -332,6 +335,37 @@ function buildToolsList() {
         required: ['job_id'],
       },
     },
+    {
+      name: 'omp_steer',
+      description:
+        'Inject a real-time steer message into a running background/active omp job without interrupting its process. Use when the user changes requirements mid-task.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          job_id: { type: 'string', description: 'job_id (or run_id) of the running omp job.' },
+          run_id: { type: 'string', description: 'Optional alias for job_id.' },
+          message: { type: 'string', description: 'Steer guidance to inject into the running task.' },
+        },
+        required: ['message'],
+      },
+    },
+    {
+      name: 'omp_btw',
+      description:
+        'Ask a native /btw side question against a running or recently finished omp session, reusing its context and prompt cache without interrupting the task or polluting main session history. Use for mid-task clarifications or acceptance checks; do not poll progress with it.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          job_id: { type: 'string', description: 'job_id (or run_id) of a running or recently finished omp job.' },
+          run_id: { type: 'string', description: 'Optional alias for job_id.' },
+          session_id: { type: 'string', description: 'omp session_id to ask against when no job_id/run_id is given.' },
+          cwd: { type: 'string', description: 'Optional working directory when resuming a session by session_id.' },
+          question: { type: 'string', description: 'Side question answered with the session context.' },
+          record_id: { type: 'string', description: 'Optional existing btw record_id to continue with a follow-up.' },
+        },
+        required: ['question'],
+      },
+    },
     // ---------- App-only UI entrypoints & panel tools (hidden from AI model) ----------
     {
       name: 'omp_open_panel',
@@ -415,6 +449,46 @@ function buildToolsList() {
       name: 'omp_ui_run_stop',
       description: 'Stop a running omp task from the UI.',
       inputSchema: { type: 'object', properties: { run_id: { type: 'string' } }, required: ['run_id'] },
+      _meta: { ui: { visibility: ['app'] } },
+    },
+    {
+      name: 'omp_ui_run_steer',
+      description: 'Inject a steer message into a currently running omp task.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          run_id: { type: 'string' },
+          message: { type: 'string' },
+        },
+        required: ['run_id', 'message'],
+      },
+      _meta: { ui: { visibility: ['app'] } },
+    },
+    {
+      name: 'omp_ui_run_btw',
+      description: 'Ask a side (by-the-way) question about a run without interrupting its main answer.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          run_id: { type: 'string' },
+          question: { type: 'string' },
+          record_id: { type: 'string' },
+        },
+        required: ['run_id', 'question'],
+      },
+      _meta: { ui: { visibility: ['app'] } },
+    },
+    {
+      name: 'omp_ui_run_btw_cancel',
+      description: 'Cancel an in-flight by-the-way question for a run.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          run_id: { type: 'string' },
+          record_id: { type: 'string' },
+        },
+        required: ['run_id'],
+      },
       _meta: { ui: { visibility: ['app'] } },
     },
     {
@@ -572,6 +646,9 @@ function executeManagedRun(
   }
 
   const runId = existingRun ? existingRun.id : makeId('run');
+  if (existingRun && !cfg.sessionId && existingRun.sessionId) {
+    cfg.sessionId = existingRun.sessionId;
+  }
   if (cfg.sessionId) lockedSessions.add(cfg.sessionId);
   lockedFingerprints.add(fp);
 
@@ -736,7 +813,7 @@ function executeManagedRun(
       }
       runStore.update(runId, { status: 'running', startedAt: Date.now() });
 
-      handle = spawnOmpRun({
+      handle = rpcPool.executeTurn({
         ...cfg,
         runId,
         onProgress: (info) => {
@@ -792,7 +869,26 @@ function executeManagedRun(
         },
       });
 
-      const result = await handle.promise;
+      let result;
+      try {
+        result = await handle.promise;
+      } catch (rpcErr) {
+        result = {
+          ok: false,
+          runId,
+          answer: '',
+          error: rpcErr?.message || String(rpcErr),
+          terminationReason: 'error',
+          durationMs: Math.max(0, Date.now() - runStartedAt),
+          model: progressModel || cfg.model || '',
+          requestedModel: cfg.model || null,
+          fallback: false,
+          sessionId: cfg.sessionId,
+          usage: null,
+          costUsd: 0,
+          toolCount: latestToolCount,
+        };
+      }
       const status = result.ok ? 'completed' : result.terminationReason === 'cancelled' ? 'cancelled' : 'error';
       runStore.update(runId, {
         status,
@@ -1433,6 +1529,422 @@ async function handleUiRunSend(args) {
   };
 }
 
+async function sendRunSteer(runId, message) {
+  try {
+    await rpcPool.steer(runId, message);
+    runStore.appendEvent(runId, { kind: 'steer', text: message });
+    runStore.flushEvents(runId);
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: sanitizeError(err?.message || String(err), cachedSecrets) };
+  }
+}
+
+async function handleSteer(args) {
+  const runId =
+    (typeof args?.job_id === 'string' && args.job_id.trim()) ||
+    (typeof args?.run_id === 'string' && args.run_id.trim()) ||
+    '';
+  const message = typeof args?.message === 'string' ? args.message.trim() : '';
+  const fail = (error) => ({
+    isError: true,
+    content: [{ type: 'text', text: error }],
+    structuredContent: { ok: false, job_id: runId, error },
+  });
+
+  if (!runId) return fail('Provide a non-empty "job_id" or "run_id".');
+  if (!message) return fail('Missing required non-empty "message" string.');
+
+  const res = await sendRunSteer(runId, message);
+  if (!res.ok) return fail(res.error);
+  return {
+    content: [{ type: 'text', text: `Steer sent to ${runId}.` }],
+    structuredContent: { ok: true, job_id: runId, run_id: runId },
+  };
+}
+
+async function handleUiRunSteer(args) {
+  const runId = typeof args?.run_id === 'string' ? args.run_id.trim() : '';
+  const message = typeof args?.message === 'string' ? args.message.trim() : '';
+  if (!runId) {
+    const error = 'Missing required non-empty "run_id" string.';
+    return {
+      content: [{ type: 'text', text: error }],
+      structuredContent: { ok: false, run_id: runId, error },
+    };
+  }
+  if (!message) {
+    const error = 'Missing required non-empty "message" string.';
+    return {
+      content: [{ type: 'text', text: error }],
+      structuredContent: { ok: false, run_id: runId, error },
+    };
+  }
+
+  const res = await sendRunSteer(runId, message);
+  if (!res.ok) {
+    return {
+      content: [{ type: 'text', text: res.error }],
+      structuredContent: { ok: false, run_id: runId, error: res.error },
+    };
+  }
+  return {
+    content: [{ type: 'text', text: `Steer sent to ${runId}.` }],
+    structuredContent: { ok: true, run_id: runId },
+  };
+}
+
+// Launches a native /btw request and mirrors every update into runStore (when bound to a real run).
+function startRunBtw({ runId, eventRunId, run, sessionId, cwd, question, requestedRecordId }) {
+  const bin = getOmpBinInfo();
+  if (!bin.ok) {
+    return { ok: false, error: bin.error || 'omp binary not found.' };
+  }
+  const { effective } = resolveEffectiveSettings();
+  const runModel =
+    typeof run?.model === 'string' && run.model.trim() && !run.model.trim().startsWith('(')
+      ? run.model.trim()
+      : effective.defaultModel || null;
+  const runThinking = run?.thinking || effective.defaultThinking;
+  const runPermissionMode = run?.permissionMode || effective.defaultPermissionMode;
+
+  let wroteRecord = false;
+  let seenRecordId = requestedRecordId || null;
+  let resolveFirstUpdate = null;
+  const firstUpdate = new Promise((resolve) => {
+    resolveFirstUpdate = resolve;
+  });
+  const settleFirstUpdate = (value) => {
+    if (!resolveFirstUpdate) return;
+    const fn = resolveFirstUpdate;
+    resolveFirstUpdate = null;
+    fn(value);
+  };
+
+  const btwPromise = rpcPool.askBtw({
+    runId,
+    sessionId,
+    cwd: cwd ?? run?.cwd,
+    model: runModel,
+    thinking: runThinking,
+    permissionMode: runPermissionMode,
+    enableExtensions: effective.enableExtensions,
+    enableSkills: effective.enableSkills,
+    enableRules: effective.enableRules,
+    binPath: bin.binPath,
+    question,
+    recordId: requestedRecordId,
+    secrets: cachedSecrets,
+    onBtwUpdate: (rec) => {
+      wroteRecord = true;
+      if (rec?.id !== undefined && rec?.id !== null) seenRecordId = String(rec.id);
+      if (eventRunId) {
+        try {
+          runStore.appendEvent(eventRunId, {
+            kind: 'btw',
+            recordId: rec?.id ?? requestedRecordId ?? undefined,
+            question: rec?.question ?? question,
+            answer: rec?.answer ?? '',
+            delta: rec?.delta,
+            status: rec?.status || 'running',
+            error: rec?.error || null,
+            followUps: rec?.followUps,
+            updatedAt: rec?.updatedAt || Date.now(),
+          });
+        } catch (storeErr) {
+          logErr(`btw event append failed for run ${eventRunId}: ${storeErr?.message || String(storeErr)}`);
+        }
+      }
+      settleFirstUpdate(seenRecordId);
+    },
+  });
+
+  btwPromise.then(
+    () => {},
+    (err) => {
+      try {
+        const error = sanitizeError(err?.message || String(err), cachedSecrets);
+        logErr(`btw failed for run ${eventRunId || runId || sessionId}: ${error}`);
+        if (!wroteRecord && eventRunId) {
+          runStore.appendEvent(eventRunId, {
+            kind: 'btw',
+            recordId: requestedRecordId ?? undefined,
+            question,
+            answer: '',
+            status: 'error',
+            error,
+            updatedAt: Date.now(),
+          });
+          runStore.flushEvents(eventRunId);
+        }
+      } catch {
+        /* never allow a background btw failure to become unhandled */
+      } finally {
+        settleFirstUpdate(null);
+      }
+    }
+  );
+
+  return {
+    ok: true,
+    btwPromise,
+    firstUpdate,
+    getSeenRecordId: () => seenRecordId,
+  };
+}
+
+async function handleBtw(args) {
+  const runIdArg =
+    (typeof args?.job_id === 'string' && args.job_id.trim()) ||
+    (typeof args?.run_id === 'string' && args.run_id.trim()) ||
+    '';
+  const explicitSessionId =
+    typeof args?.session_id === 'string' && args.session_id.trim() ? args.session_id.trim() : null;
+  const question = typeof args?.question === 'string' ? args.question.trim() : '';
+  const requestedRecordId =
+    typeof args?.record_id === 'string' && args.record_id.trim() ? args.record_id.trim() : undefined;
+  const cwdArg = typeof args?.cwd === 'string' && args.cwd.trim() ? args.cwd.trim() : null;
+
+  const fail = (error, extra = {}) => {
+    const {
+      jobId = runIdArg || null,
+      sessionId = explicitSessionId,
+      recordId = requestedRecordId ?? null,
+      status = 'error',
+      answer = '',
+      displayQuestion = question,
+    } = extra;
+    return {
+      isError: true,
+      content: [{ type: 'text', text: error }],
+      structuredContent: {
+        ok: false,
+        job_id: jobId,
+        run_id: jobId,
+        session_id: sessionId,
+        record_id: recordId,
+        status,
+        question: displayQuestion,
+        answer,
+        error,
+      },
+    };
+  };
+
+  if (!question) return fail('Missing required non-empty "question" string.');
+  if (!runIdArg && !explicitSessionId) {
+    return fail('Provide a non-empty "job_id"/"run_id" or "session_id".');
+  }
+
+  let run = null;
+  if (runIdArg) {
+    run = runStore.getDetail(runIdArg)?.run || null;
+    if (!run && !explicitSessionId) return fail(`Run not found: ${runIdArg}`);
+  } else {
+    run = runStore.findBySessionId(explicitSessionId);
+  }
+
+  const jobId = run?.id || runIdArg || null;
+  const eventRunId = run?.id || null;
+  // Only bind the pooled key to a known run; otherwise let the pool key by session_id.
+  const pooledRunId = run?.id || (runIdArg && !explicitSessionId ? runIdArg : undefined);
+  const sessionId =
+    explicitSessionId || (typeof run?.sessionId === 'string' && run.sessionId.trim() ? run.sessionId.trim() : null);
+  const liveEntry =
+    (pooledRunId ? rpcPool.getEntry(pooledRunId) : null) ||
+    (sessionId ? rpcPool.findBySessionId(sessionId) : null);
+  const hasActiveRpc = Boolean(liveEntry && liveEntry.client?.isAlive?.());
+  if (!hasActiveRpc && !sessionId) {
+    return fail('Session not ready yet.', { jobId, sessionId });
+  }
+
+  const started = startRunBtw({
+    runId: pooledRunId,
+    eventRunId,
+    run,
+    sessionId,
+    cwd: cwdArg || null,
+    question,
+    requestedRecordId,
+  });
+  if (!started.ok) {
+    return fail(started.error, { jobId, sessionId });
+  }
+
+  let finalRecord = null;
+  try {
+    finalRecord = await started.btwPromise;
+  } catch (err) {
+    const error = sanitizeError(err?.message || String(err), cachedSecrets);
+    const recordId = started.getSeenRecordId() || requestedRecordId || null;
+    const status = 'error';
+    const text = `[btw | job_id=${jobId ?? ''} | record_id=${recordId ?? ''} | status=${status}]\n\n${error}`;
+    return {
+      isError: true,
+      content: [{ type: 'text', text }],
+      structuredContent: {
+        ok: false,
+        job_id: jobId,
+        run_id: jobId,
+        session_id: sessionId,
+        record_id: recordId,
+        status,
+        question,
+        answer: '',
+        error,
+      },
+    };
+  }
+
+  const recordId =
+    finalRecord?.id !== undefined && finalRecord?.id !== null
+      ? String(finalRecord.id)
+      : started.getSeenRecordId() || requestedRecordId || null;
+  const status =
+    typeof finalRecord?.status === 'string' && finalRecord.status ? finalRecord.status : 'error';
+  let answer = typeof finalRecord?.answer === 'string' ? finalRecord.answer : '';
+  let error = finalRecord?.error ? sanitizeError(String(finalRecord.error), cachedSecrets) : null;
+  let displayQuestion =
+    typeof finalRecord?.question === 'string' && finalRecord.question ? finalRecord.question : question;
+
+  if (requestedRecordId && Array.isArray(finalRecord?.followUps) && finalRecord.followUps.length > 0) {
+    const latest = finalRecord.followUps[finalRecord.followUps.length - 1];
+    if (latest && typeof latest === 'object') {
+      if (typeof latest.answer === 'string' && latest.answer) answer = latest.answer;
+      if (latest.question) displayQuestion = String(latest.question);
+      if (latest.error) error = sanitizeError(String(latest.error), cachedSecrets);
+    }
+  }
+
+  const ok = status === 'complete';
+  const body = ok ? answer : error || answer || 'BTW did not complete.';
+  return {
+    isError: !ok,
+    content: [{ type: 'text', text: `[btw | job_id=${jobId ?? ''} | record_id=${recordId ?? ''} | status=${status}]\n\n${body}` }],
+    structuredContent: {
+      ok,
+      job_id: jobId,
+      run_id: jobId,
+      session_id: sessionId,
+      record_id: recordId,
+      status,
+      question: displayQuestion,
+      answer,
+      error,
+    },
+  };
+}
+
+async function handleUiRunBtw(args) {
+  const runId = typeof args?.run_id === 'string' ? args.run_id.trim() : '';
+  const question = typeof args?.question === 'string' ? args.question.trim() : '';
+  const requestedRecordId =
+    typeof args?.record_id === 'string' && args.record_id.trim() ? args.record_id.trim() : undefined;
+
+  if (!runId) {
+    const error = 'Missing required non-empty "run_id" string.';
+    return {
+      content: [{ type: 'text', text: error }],
+      structuredContent: { ok: false, error },
+    };
+  }
+  if (!question) {
+    const error = 'Missing required non-empty "question" string.';
+    return {
+      content: [{ type: 'text', text: error }],
+      structuredContent: { ok: false, error },
+    };
+  }
+
+  const detail = runStore.getDetail(runId);
+  const run = detail?.run || null;
+  if (!run) {
+    return {
+      content: [{ type: 'text', text: 'Run not found.' }],
+      structuredContent: { ok: false, error: 'Run not found.' },
+    };
+  }
+
+  const liveEntry = rpcPool.getEntry(runId);
+  const hasActiveRpc = Boolean(liveEntry && liveEntry.client?.isAlive?.());
+  const sessionId =
+    typeof run.sessionId === 'string' && run.sessionId.trim() ? run.sessionId.trim() : null;
+  if (!hasActiveRpc && !sessionId) {
+    return {
+      content: [{ type: 'text', text: 'Session not ready yet.' }],
+      structuredContent: { ok: false, error: 'Session not ready yet.' },
+    };
+  }
+
+  const started = startRunBtw({
+    runId,
+    eventRunId: runId,
+    run,
+    sessionId,
+    question,
+    requestedRecordId,
+  });
+  if (!started.ok) {
+    return {
+      content: [{ type: 'text', text: started.error }],
+      structuredContent: { ok: false, error: started.error },
+    };
+  }
+
+  let timer = null;
+  await Promise.race([
+    started.firstUpdate,
+    new Promise((resolve) => {
+      timer = setTimeout(() => resolve(null), 600);
+      if (typeof timer.unref === 'function') timer.unref();
+    }),
+  ]);
+  clearTimeout(timer);
+
+  const seenRecordId = started.getSeenRecordId();
+  const structuredContent = { ok: true, run_id: runId, started: true };
+  if (seenRecordId) structuredContent.record_id = seenRecordId;
+  return {
+    content: [
+      {
+        type: 'text',
+        text: seenRecordId
+          ? `BTW ${seenRecordId} started for ${runId}.`
+          : `BTW started for ${runId}.`,
+      },
+    ],
+    structuredContent,
+  };
+}
+
+async function handleUiRunBtwCancel(args) {
+  const runId = typeof args?.run_id === 'string' ? args.run_id.trim() : '';
+  if (!runId) {
+    const error = 'Missing required non-empty "run_id" string.';
+    return {
+      content: [{ type: 'text', text: error }],
+      structuredContent: { ok: false, error },
+    };
+  }
+  const recordId =
+    typeof args?.record_id === 'string' && args.record_id.trim() ? args.record_id.trim() : undefined;
+
+  try {
+    const res = await rpcPool.cancelBtw(runId, recordId);
+    const cancelled = Boolean(res?.cancelled);
+    return {
+      content: [{ type: 'text', text: cancelled ? 'BTW cancelled.' : 'BTW cancel requested.' }],
+      structuredContent: { ok: true, cancelled },
+    };
+  } catch (err) {
+    const error = sanitizeError(err?.message || String(err), cachedSecrets);
+    return {
+      content: [{ type: 'text', text: error }],
+      structuredContent: { ok: false, error },
+    };
+  }
+}
+
 async function handleUiTernResume(args) {
   const runId = typeof args?.run_id === 'string' && args.run_id.trim() ? args.run_id.trim() : null;
   const detail = runId ? runStore.getDetail(runId) : null;
@@ -1492,6 +2004,10 @@ async function handleCall(params, requestId) {
         return await handleWait(args, requestId, meta);
       case 'omp_cancel':
         return handleCancel(args);
+      case 'omp_steer':
+        return await handleSteer(args);
+      case 'omp_btw':
+        return await handleBtw(args);
       case 'omp_open_panel':
         return await handleUiOpenPanel();
       case 'omp_ui_snapshot': {
@@ -1545,6 +2061,12 @@ async function handleCall(params, requestId) {
       }
       case 'omp_ui_run_send':
         return await handleUiRunSend(args);
+      case 'omp_ui_run_steer':
+        return await handleUiRunSteer(args);
+      case 'omp_ui_run_btw':
+        return await handleUiRunBtw(args);
+      case 'omp_ui_run_btw_cancel':
+        return await handleUiRunBtwCancel(args);
       case 'omp_ui_runs_clear': {
         runStore.clearFinished();
         return { content: [{ type: 'text', text: 'cleared' }], structuredContent: { runs: runStore.list(40) } };
@@ -1665,13 +2187,21 @@ async function onLine(line) {
   }
 }
 
-function shutdown() {
+let shutdownStarted = false;
+async function shutdown() {
+  if (shutdownStarted) return;
+  shutdownStarted = true;
   for (const [, entry] of activeHandles.entries()) {
     try {
       entry.cancel();
     } catch {
       /* ignore */
     }
+  }
+  try {
+    await rpcPool.disposeAll();
+  } catch {
+    /* ignore cleanup failures during shutdown */
   }
   process.exit(0);
 }

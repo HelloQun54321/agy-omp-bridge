@@ -29,6 +29,7 @@
 - **Works with any `omp` provider, zero duplicate keys** — Authenticate once in `omp` (`omp login`, env vars, or `~/.omp/agent/models.yml`) for Anthropic Claude, OpenAI Codex, GitHub Copilot, OpenCode Go, DeepSeek, Gemini, OpenRouter, or local Ollama. The bridge auto-discovers your models, roles, and supported subscription quotas without ever storing API keys.
 - **Unified concurrency pool** — `omp_run`, `omp_run_parallel`, `omp_start`, and sidebar-launched runs share one global slot pool (default `16`) with automatic queueing, wait/cancel controls, and full process-tree cleanup.
 - **Borderless timeline & inline diffs** — Watch workers live in the Antigravity sidebar with streaming italic Markdown thinking blocks, elapsed timers, aggregated tool-icon strips, native red/green inline diffs, and per-run telemetry (`in / out / cache / ttft / tok/s`).
+- **Live steering & `/btw` side questions** — Runs natively on `omp --mode rpc`: redirect a running worker with a live `steer` interjection, or ask a Tern-style borderless `/btw` side question that never interrupts or pollutes the main session.
 - **Live fallback awareness** — If `omp` automatically falls back to another model mid-run (e.g., rate limit or region error), the sidebar updates the active model in real time with a `fallback` tag and an inline model-switch pill.
 - **Native theme & wallpaper sync** — Reads your active Antigravity theme plugin locally at runtime (including wallpapers as CSP-safe `data:` URIs) so the sidebar blends seamlessly into your workspace.
 - **Prompt-cache friendly & zero runtime deps** — Spawns your local `omp` binary directly over stdio without modifying `omp` internals or rewriting request prefixes. Uses only Node.js built-ins (including `node:sqlite`); the installed plugin needs no `node_modules`.
@@ -111,7 +112,7 @@ By default, the bridge's MCP instructions stay passive and only trigger when you
 
 ## MCP Tools
 
-The bridge exposes 6 tools to Antigravity (internal sidebar actions use `_meta.ui.visibility: ["app"]` and stay hidden from the model):
+The bridge exposes 8 tools to Antigravity (internal sidebar actions use `_meta.ui.visibility: ["app"]` and stay hidden from the model):
 
 | Tool | Key Parameters | Purpose |
 | :--- | :--- | :--- |
@@ -121,6 +122,8 @@ The bridge exposes 6 tools to Antigravity (internal sidebar actions use `_meta.u
 | `omp_start` | `task`, `cwd`, `session_id?`, `timeout?` | Launch a background worker and return a `job_id` immediately. |
 | `omp_wait` | `job_id` / `job_ids[]`, `wait_timeout?` | Wait for one or more background jobs without cancelling them on wait timeout. |
 | `omp_cancel` | `job_id` / `run_id` | Cancel a running job and terminate its entire process tree. |
+| `omp_steer` | `job_id` / `run_id`, `message` | Inject mid-run corrective guidance into an active job without interrupting it. |
+| `omp_btw` | `job_id` / `run_id` / `session_id?`, `cwd?`, `question`, `record_id?` | Ask a native `/btw` side question reusing the session's context and prompt cache, without interrupting or polluting main history (not for polling progress). |
 
 `omp_start` supports both a single `task` and a batch `tasks` array for background dispatch. Pair it with `node wait-run.mjs <job_id...>` in a background terminal process to wait without blocking the chat, sleep at zero quota, and wake the main model automatically on completion.
 
@@ -152,7 +155,7 @@ flowchart LR
         TERM["External Terminal / Tern<br/>omp --resume session_id"]
     end
 
-    AI -->|"6 MCP tools"| MCP
+    AI -->|"8 MCP tools"| MCP
     PANEL -->|"App-only tools"| MCP
     MCP --> POOL
     MCP --> STORE

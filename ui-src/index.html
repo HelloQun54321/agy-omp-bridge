@@ -147,26 +147,44 @@
               <textarea
                 id="followup-input"
                 rows="1"
-                placeholder="继续追问或下达下一步指令..."
+                placeholder="继续追问，或输入 /btw 旁路提问…"
               ></textarea>
               <div class="composer-actions-row">
-                <button
-                  id="detail-stop-btn"
-                  type="button"
-                  class="stop-circle-btn"
-                  title="停止"
-                  aria-label="Stop"
-                  hidden
-                >■</button>
-                <button
-                  id="followup-send-btn"
-                  type="button"
-                  class="send-circle-btn"
-                  title="发送 (Enter)"
-                  aria-label="Send"
-                >
-                  <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.25 8h9.5"/><path d="M8.75 3.75L13 8l-4.25 4.25"/></svg>
-                </button>
+                <div class="composer-tools-left">
+                  <button
+                    id="followup-btw-toggle"
+                    type="button"
+                    class="btw-toggle"
+                    aria-pressed="false"
+                    title="切换 btw 旁路提问模式"
+                  >
+                    <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4.2h10a1 1 0 0 1 1 1v4.6a1 1 0 0 1-1 1H7.4L4.6 13v-2.2H3a1 1 0 0 1-1-1V5.2a1 1 0 0 1 1-1Z"/></svg>
+                    <span id="followup-btw-toggle-label">btw</span>
+                  </button>
+                  <span id="btw-reply-pill" class="btw-reply-pill" hidden>
+                    <span id="btw-reply-pill-text">btw 追问</span>
+                    <button id="btw-reply-clear" type="button" class="btw-reply-clear" title="取消 btw 追问" aria-label="取消 btw 追问">×</button>
+                  </span>
+                </div>
+                <div class="composer-tools-right">
+                  <button
+                    id="detail-stop-btn"
+                    type="button"
+                    class="stop-circle-btn"
+                    title="停止"
+                    aria-label="Stop"
+                    hidden
+                  >■</button>
+                  <button
+                    id="followup-send-btn"
+                    type="button"
+                    class="send-circle-btn"
+                    title="发送 (Enter)"
+                    aria-label="Send"
+                  >
+                    <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.25 8h9.5"/><path d="M8.75 3.75L13 8l-4.25 4.25"/></svg>
+                  </button>
+                </div>
               </div>
             </div>
             <div id="detail-composer-hint" class="composer-meta-line"></div>
