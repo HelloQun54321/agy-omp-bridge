@@ -27,9 +27,15 @@ mkdirSync(installDir, { recursive: true });
 // Clean previous runtime files inside plugin dir before copying fresh build
 for (const rel of ['omp-mcp.mjs', 'plugin.json', 'README.md', 'lib', 'ui', 'assets']) {
   const target = path.join(installDir, rel);
-  if (existsSync(target)) rmSync(target, { recursive: true, force: true });
+  if (existsSync(target)) {
+    try {
+      rmSync(target, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+    } catch (err) {
+      if (err?.code !== 'EPERM' && err?.code !== 'EBUSY') throw err;
+    }
+  }
   const src = path.join(HERE, rel);
-  if (existsSync(src)) cpSync(src, target, { recursive: true });
+  if (existsSync(src)) cpSync(src, target, { recursive: true, force: true });
 }
 
 const mcpConfig = {

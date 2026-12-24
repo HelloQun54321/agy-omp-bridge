@@ -22,7 +22,14 @@ import {
 } from './lib/constants.mjs';
 import { formatQuotaSummaryLine, getOmpUsageQuota } from './lib/omp-quota.mjs';
 import { getOmpBinInfo } from './lib/omp-bin.mjs';
-import { formatRunText, resolveRunTimeout, spawnOmpRun } from './lib/omp-runner.mjs';
+import {
+  formatBatchProgressMessage,
+  formatRunText,
+  formatSingleProgressMessage,
+  formatWaitProgressMessage,
+  resolveRunTimeout,
+  spawnOmpRun,
+} from './lib/omp-runner.mjs';
 import { RunStore } from './lib/run-store.mjs';
 import { clampInt, resetUserSettings, resolveEffectiveSettings, writeUserSettings } from './lib/settings.mjs';
 import { launchTernResume, writeSystemClipboard } from './lib/tern-bin.mjs';
@@ -71,7 +78,7 @@ function acquireSlot() {
   const limit = getMaxConcurrent();
   if (activeSlots < limit) {
     activeSlots += 1;
-    return { promise: Promise.resolve(true), cancelWait: () => {} };
+    return { promise: Promise.resolve(true), cancelWait: () => {}, queued: false };
   }
   let waiter = null;
   const promise = new Promise((resolve) => {
@@ -88,7 +95,7 @@ function acquireSlot() {
       r(false);
     }
   };
-  return { promise, cancelWait };
+  return { promise, cancelWait, queued: true };
 }
 
 function releaseSlot() {
@@ -129,16 +136,12 @@ function replyError(id, code, message, data) {
   send({ jsonrpc: '2.0', id, error: err });
 }
 
-function notifyProgress(progressToken, progress, message, total = null) {
+function notifyProgress(progressToken, progress, message) {
   if (progressToken === undefined || progressToken === null) return;
-  const params = { progressToken, progress, message };
-  if (typeof total === 'number' && Number.isFinite(total) && total > 0) {
-    params.total = total;
-  }
   send({
     jsonrpc: '2.0',
     method: 'notifications/progress',
-    params,
+    params: { progressToken, progress, message },
   });
 }
 
@@ -153,10 +156,6 @@ function shortProgressTarget(raw, cwd) {
   }
   s = s.replace(/\\/g, '/');
   return s.length > 48 ? `${s.slice(0, 47)}…` : s;
-}
-
-function fmtElapsedWholeSec(startedAt) {
-  return `${Math.max(1, Math.floor((Date.now() - startedAt) / 1000))}s`;
 }
 
 function logErr(line) {
@@ -518,7 +517,10 @@ function resolveRunConfig(args, { isUi = false } = {}) {
   };
 }
 
-function executeManagedRun(args, { source = 'omp_run', requestId = null, onBatchProgress = null, appendToRunId = null } = {}) {
+function executeManagedRun(
+  args,
+  { source = 'omp_run', requestId = null, onBatchProgress = null, appendToRunId = null, onProgress = null } = {}
+) {
   const cfg = resolveRunConfig(args, { isUi: source === 'sidebar_ui' });
   const { effective: effectiveSettings } = resolveEffectiveSettings();
   const fp = fingerprint(cfg.task, cfg.cwd, cfg.model);
@@ -598,6 +600,42 @@ function executeManagedRun(args, { source = 'omp_run', requestId = null, onBatch
   let cancelQueueWait = null;
   let preCancelled = false;
 
+  const runStartedAt = Date.now();
+  let progressModel = cfg.model || '';
+  let latestToolCount = 0;
+  let progressHeartbeat = null;
+  let progressFinished = false;
+
+  const emitProgress = (ev) => {
+    if (!onProgress) return;
+    try {
+      onProgress(ev);
+    } catch {
+      // Progress notifications must never disrupt the run.
+    }
+  };
+
+  const stopProgressHeartbeat = () => {
+    clearInterval(progressHeartbeat);
+    progressHeartbeat = null;
+  };
+
+  const emitFinalProgress = (res) => {
+    if (!onProgress || progressFinished) return;
+    progressFinished = true;
+    stopProgressHeartbeat();
+    const ok = Boolean(res?.ok);
+    const reason = ok ? '' : res?.terminationReason === 'cancelled' ? '已取消' : res?.error || '失败';
+    const finalTools = typeof res?.toolCount === 'number' ? res.toolCount : latestToolCount;
+    emitProgress({
+      phase: ok ? 'done' : 'error',
+      model: progressModel || res?.model || cfg.model || '',
+      toolCount: finalTools,
+      elapsedMs: Date.now() - runStartedAt,
+      reason,
+    });
+  };
+
   const cancel = () => {
     preCancelled = true;
     if (cancelQueueWait) cancelQueueWait();
@@ -610,6 +648,14 @@ function executeManagedRun(args, { source = 'omp_run', requestId = null, onBatch
     try {
       const waitHandle = acquireSlot();
       cancelQueueWait = waitHandle.cancelWait;
+      if (waitHandle.queued) {
+        emitProgress({
+          phase: 'queued',
+          activeSlots,
+          queuedSlots: slotQueue.length,
+          elapsedMs: Date.now() - runStartedAt,
+        });
+      }
       slotAcquired = await waitHandle.promise;
       cancelQueueWait = null;
 
@@ -630,20 +676,44 @@ function executeManagedRun(args, { source = 'omp_run', requestId = null, onBatch
           toolCount: 0,
         };
         runStore.update(runId, { status: 'cancelled', endedAt: Date.now(), error: res.error, durationMs: 0 });
+        emitFinalProgress(res);
         return res;
       }
 
+      emitProgress({ phase: 'starting', model: progressModel, elapsedMs: Date.now() - runStartedAt });
+      if (onProgress) {
+        progressHeartbeat = setInterval(() => {
+          if (progressFinished) return;
+          emitProgress({
+            phase: 'running',
+            model: progressModel,
+            toolCount: latestToolCount,
+            elapsedMs: Date.now() - runStartedAt,
+          });
+        }, 5_000);
+        if (typeof progressHeartbeat.unref === 'function') progressHeartbeat.unref();
+      }
       runStore.update(runId, { status: 'running', startedAt: Date.now() });
 
       handle = spawnOmpRun({
         ...cfg,
         runId,
         onProgress: (info) => {
-          if (onBatchProgress && info && typeof info === 'object') {
+          if (!info || typeof info !== 'object') return;
+          latestToolCount = Math.max(latestToolCount, Number(info.toolCount) || 0);
+          if (onBatchProgress) {
             const target = shortProgressTarget(info.target, cfg.cwd);
             const action = target ? `${info.tool} ${target}` : info.tool;
             onBatchProgress(action);
           }
+          emitProgress({
+            phase: 'tool',
+            model: progressModel,
+            tool: info.tool || 'tool',
+            target: shortProgressTarget(info.target, cfg.cwd),
+            toolCount: latestToolCount,
+            elapsedMs: Date.now() - runStartedAt,
+          });
         },
         onEvent: (ev) => {
           if (ev.kind === 'session' && ev.text) {
@@ -656,6 +726,7 @@ function executeManagedRun(args, { source = 'omp_run', requestId = null, onBatch
           }
         },
         onStatsUpdate: (stats) => {
+          latestToolCount = Math.max(latestToolCount, Number(stats.toolCount) || 0);
           runStore.update(
             runId,
             {
@@ -671,6 +742,7 @@ function executeManagedRun(args, { source = 'omp_run', requestId = null, onBatch
           );
         },
         onModelChange: (info) => {
+          progressModel = info.model || progressModel || cfg.model || '';
           runStore.update(runId, {
             model: info.model || cfg.model || '',
             requestedModel: info.requestedModel || cfg.model || '',
@@ -699,8 +771,19 @@ function executeManagedRun(args, { source = 'omp_run', requestId = null, onBatch
         diffRemoved: result.diffRemoved ?? 0,
       });
       runStore.flushEvents(runId);
+      emitFinalProgress(result);
       return result;
+    } catch (err) {
+      emitFinalProgress({
+        ok: false,
+        terminationReason: 'error',
+        error: err?.message || String(err),
+        model: progressModel || cfg.model || '',
+        toolCount: latestToolCount,
+      });
+      throw err;
     } finally {
+      stopProgressHeartbeat();
       activeHandles.delete(runId);
       if (cfg.sessionId) lockedSessions.delete(cfg.sessionId);
       lockedFingerprints.delete(fp);
@@ -776,10 +859,31 @@ async function handleListModels(args) {
   };
 }
 
-async function handleRun(args, requestId) {
+async function handleRun(args, requestId, meta) {
+  const progressToken = meta?.progressToken;
+  const hasProgress = progressToken !== undefined && progressToken !== null;
+  let seq = 0;
+  let lastToolPushAt = 0;
+  let lastToolName = '';
+
+  const onProgress = hasProgress
+    ? (ev) => {
+        if (ev.phase === 'tool') {
+          const toolName = ev.tool || 'tool';
+          const now = Date.now();
+          if (toolName === lastToolName && now - lastToolPushAt < 600) return;
+          lastToolName = toolName;
+          lastToolPushAt = now;
+        }
+        seq += 1;
+        notifyProgress(progressToken, seq, formatSingleProgressMessage(ev));
+      }
+    : null;
+
   const { promise } = executeManagedRun(args, {
     source: 'omp_run',
     requestId,
+    onProgress,
   });
   const res = await promise;
   return {
@@ -794,54 +898,135 @@ async function handleRunParallel(args, requestId, meta) {
   if (items.length === 0) throw new Error('tasks must be a non-empty array.');
 
   const total = items.length;
-  const progressToken = meta?.progressToken ?? null;
-  let doneCount = 0;
+  const progressToken = meta?.progressToken;
+  const hasProgress = progressToken !== undefined && progressToken !== null;
+  const batchStartedAt = Date.now();
+  let seq = 0;
 
-  // Report only exact completed count (no fake/estimated percentages)
-  const emitDone = (label, ok) => {
-    if (progressToken === null || progressToken === undefined) return;
-    notifyProgress(progressToken, doneCount, `[${doneCount}/${total}] ${ok ? '✓' : '✕'} ${label}`, total);
+  const emitBatch = (payload) => {
+    if (!hasProgress) return;
+    seq += 1;
+    notifyProgress(progressToken, seq, formatBatchProgressMessage(payload));
   };
 
-  const runs = items.map((item, idx) => {
-    const label = item.id || `task_${idx + 1}`;
-    const merged = {
-      ...item,
-      cwd: item.cwd || args.cwd,
-      model: item.model || args.model,
-      thinking: item.thinking || args.thinking,
-      permission_mode: item.permission_mode || args.permission_mode,
-    };
-    try {
-      const started = executeManagedRun(merged, {
-        source: 'omp_run_parallel',
-        requestId,
+  const states = items.map(() => 'queued');
+  const toolCounts = new Array(total).fill(0);
+  let doneOk = 0;
+  let doneErr = 0;
+  let running = 0;
+  let queued = total;
+  let totalTools = 0;
+
+  const updateToolCount = (idx, count) => {
+    const prev = toolCounts[idx] || 0;
+    const next = Math.max(prev, Number(count) || 0);
+    if (next > prev) {
+      totalTools += next - prev;
+      toolCounts[idx] = next;
+    }
+  };
+
+  const finishItem = (idx, label, res) => {
+    const prev = states[idx];
+    states[idx] = res.ok ? 'ok' : 'error';
+    if (prev === 'running') running = Math.max(0, running - 1);
+    else if (prev === 'queued') queued = Math.max(0, queued - 1);
+    if (res.ok) doneOk += 1;
+    else doneErr += 1;
+    updateToolCount(idx, res.toolCount);
+
+    const done = doneOk + doneErr;
+    const elapsedMs = Date.now() - batchStartedAt;
+    if (done >= total) {
+      emitBatch({ phase: 'done', doneOk, doneErr, total, totalTools, elapsedMs });
+    } else {
+      emitBatch({
+        phase: 'item_done',
+        doneOk,
+        doneErr,
+        running,
+        queued,
+        total,
+        totalTools,
+        elapsedMs,
+        lastLabel: label,
+        lastOk: Boolean(res.ok),
       });
-      const tracked = started.promise.then((res) => {
-        doneCount += 1;
-        emitDone(label, res.ok);
-        return res;
+    }
+  };
+
+  emitBatch({ phase: 'starting', total, elapsedMs: 0 });
+
+  let heartbeat = null;
+  if (hasProgress) {
+    heartbeat = setInterval(() => {
+      emitBatch({
+        phase: 'running',
+        doneOk,
+        doneErr,
+        running,
+        queued,
+        total,
+        totalTools,
+        elapsedMs: Date.now() - batchStartedAt,
       });
-      return { label, promise: tracked };
-    } catch (err) {
-      doneCount += 1;
-      emitDone(label, false);
-      return {
-        label,
-        promise: Promise.resolve({
+    }, 5_000);
+    if (typeof heartbeat.unref === 'function') heartbeat.unref();
+  }
+
+  let results;
+  try {
+    const runs = items.map((item, idx) => {
+      const label = item.id || `task_${idx + 1}`;
+      const merged = {
+        ...item,
+        cwd: item.cwd || args.cwd,
+        model: item.model || args.model,
+        thinking: item.thinking || args.thinking,
+        permission_mode: item.permission_mode || args.permission_mode,
+      };
+      const onItemProgress = hasProgress
+        ? (ev) => {
+            if (!ev || typeof ev !== 'object') return;
+            if (ev.phase === 'starting' && states[idx] === 'queued') {
+              states[idx] = 'running';
+              queued = Math.max(0, queued - 1);
+              running += 1;
+            } else if (ev.phase === 'tool' || ev.phase === 'done' || ev.phase === 'error') {
+              updateToolCount(idx, ev.toolCount);
+            }
+          }
+        : null;
+      try {
+        const started = executeManagedRun(merged, {
+          source: 'omp_run_parallel',
+          requestId,
+          onProgress: onItemProgress,
+        });
+        const tracked = started.promise.then((res) => {
+          finishItem(idx, label, res);
+          return res;
+        });
+        return { label, promise: tracked };
+      } catch (err) {
+        const res = {
           ok: false,
           error: err?.message || String(err),
           terminationReason: 'validation_error',
           answer: '',
           durationMs: 0,
-        }),
-      };
-    }
-  });
+        };
+        finishItem(idx, label, res);
+        return { label, promise: Promise.resolve(res) };
+      }
+    });
 
-  const results = await Promise.all(
-    runs.map(async (r) => ({ id: r.label, ...(await r.promise) }))
-  );
+    results = await Promise.all(
+      runs.map(async (r) => ({ id: r.label, ...(await r.promise) }))
+    );
+  } finally {
+    clearInterval(heartbeat);
+  }
 
   const okCount = results.filter((r) => r.ok).length;
   const text = [
@@ -906,15 +1091,30 @@ async function handleWait(args, _requestId, meta) {
   const waitMs = args?.wait_timeout ? clampInt(args.wait_timeout, 600, 1, 1800) * 1000 : 0;
 
   const waitStartedAt = Date.now();
-  const hb = setInterval(() => {
+  const progressToken = meta?.progressToken;
+  const hasProgress = progressToken !== undefined && progressToken !== null;
+  let seq = 0;
+
+  const emitWaitProgress = (finished) => {
+    if (!hasProgress) return;
     const doneCount = jobs.filter((j) => j.done).length;
+    seq += 1;
     notifyProgress(
-      meta?.progressToken,
-      doneCount,
-      `[${doneCount}/${jobs.length}] › 等待子代理 · ${fmtElapsedWholeSec(waitStartedAt)}`,
-      jobs.length
+      progressToken,
+      seq,
+      formatWaitProgressMessage({
+        done: doneCount,
+        total: jobs.length,
+        elapsedMs: Date.now() - waitStartedAt,
+        finished,
+      })
     );
-  }, 5_000);
+  };
+
+  emitWaitProgress(false);
+
+  const hb = hasProgress ? setInterval(() => emitWaitProgress(false), 5_000) : null;
+  if (typeof hb?.unref === 'function') hb.unref();
 
   let waitTimer = null;
   try {
@@ -930,9 +1130,11 @@ async function handleWait(args, _requestId, meta) {
       await allDone;
     }
   } finally {
-    if (waitTimer) clearTimeout(waitTimer);
+    clearTimeout(waitTimer);
     clearInterval(hb);
   }
+
+  emitWaitProgress(true);
 
   const summaries = jobs.map((j) =>
     j.done
