@@ -292,3 +292,48 @@ test('formatWaitProgressMessage: 等待、完成与仍在运行收尾文案', ()
   assert.equal(finishedPartial, '[1/3] ▸ 仍在运行 · 60s');
   assertMonoProgress(finishedPartial);
 });
+
+test('formatRunText: ok 且 answerMissing / toolCount>0 无正文时输出明确提示，不冒充正文', () => {
+  const text = formatRunText({
+    ok: true,
+    toolCount: 3,
+    answer: '',
+    answerMissing: true,
+    recentTools: [
+      { name: 'read', target: 'src/a.js', status: 'ok' },
+      { name: 'edit', target: 'src/a.js', status: 'ok' },
+      { name: 'bash', target: 'npm test', status: 'running' },
+    ],
+    lastNarration: '我先看一下项目结构。',
+  });
+
+  assert.ok(
+    text.includes(
+      '[NOTE] Subagent finished after 3 tool calls without a final summary message. Use omp_btw or inspect git diff / files directly.'
+    )
+  );
+  assert.ok(
+    text.includes('Recent steps: read(src/a.js) -> edit(src/a.js) -> bash(npm test) [in-progress]')
+  );
+  assert.ok(text.includes('Last pre-tool narration'));
+  assert.ok(text.includes('我先看一下项目结构。'));
+  assert.equal(text.includes('(empty response)'), false);
+
+  const inferred = formatRunText({ ok: true, toolCount: 2, answer: '' });
+  assert.ok(
+    inferred.includes(
+      '[NOTE] Subagent finished after 2 tool calls without a final summary message.'
+    )
+  );
+  assert.equal(inferred.includes('Last pre-tool narration'), false);
+});
+
+test('formatRunText: usage.contextTokens 输出 ctx= 且保留 tokens=', () => {
+  const text = formatRunText({
+    ok: true,
+    answer: 'done',
+    usage: { contextTokens: 48200, totalTokens: 1302165 },
+  });
+  assert.ok(text.includes('ctx=48.2K | tokens=1302165'));
+  assert.ok(text.startsWith('status=ok | ctx=48.2K | tokens=1302165'));
+});

@@ -8,6 +8,7 @@ import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { buildRpcArgs, OmpRpcClient, RpcSessionPool } from '../lib/omp-rpc.mjs';
+import { formatRunText } from '../lib/omp-runner.mjs';
 
 function tick(ms = 0) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -285,6 +286,11 @@ test('OmpRpcClient: ready → get_state → prompt 流式事件 → tool diff/du
       content: [{ type: 'text', text: 'patched' }],
       details: { diff: '@@ -1 +1 @@\n-old\n+new', path: 'src/a.js', firstChangedLine: 3 },
     },
+  });
+  // 工具执行后是新的 assistant 消息轮次，必须由 message_start 重置本轮工具标记
+  child.send({
+    type: 'message_start',
+    message: { role: 'assistant', provider: 'prov', model: 'model' },
   });
   child.send({
     type: 'message_update',
@@ -610,6 +616,12 @@ test('OmpRpcClient: extension_ui_request 自动回复 cancelled:true 不挂起',
     method: 'notify',
     message: 'just info',
   });
+  child.send({
+    type: 'extension_ui_request',
+    id: 'ui-3',
+    method: 'unknown_dialog',
+    message: 'blocked?',
+  });
 
   const replyLine = await waitFor(() =>
     harness
@@ -622,14 +634,371 @@ test('OmpRpcClient: extension_ui_request 自动回复 cancelled:true 不挂起',
     cancelled: true,
     timedOut: false,
   });
-  assert.equal(
-    harness.last().commands.some((c) => c.type === 'extension_ui_response' && c.id === 'ui-2'),
-    false
+  const replyUi2 = await waitFor(() =>
+    harness
+      .last()
+      .commands.find((c) => c.type === 'extension_ui_response' && c.id === 'ui-2')
   );
+  assert.deepEqual(replyUi2, {
+    type: 'extension_ui_response',
+    id: 'ui-2',
+    cancelled: true,
+  });
+  const replyUi3 = await waitFor(() =>
+    harness
+      .last()
+      .commands.find((c) => c.type === 'extension_ui_response' && c.id === 'ui-3')
+  );
+  assert.deepEqual(replyUi3, {
+    type: 'extension_ui_response',
+    id: 'ui-3',
+    cancelled: true,
+  });
 
   respondOk(getStateCmd, child, { sessionId: 'sess-ui' });
   const state = await statePromise;
   assert.equal(state.sessionId, 'sess-ui');
+  await client.close();
+});
+
+test('OmpRpcClient: prompt_result 早于尾轮 message_end/agent_end 到达时不丢尾帧总结', async () => {
+  const harness = createHarness({
+    onCommand(cmd, child) {
+      if (cmd.type === 'get_state') {
+        respondOk(cmd, child, { sessionId: 'sess-grace', model: 'prov/model', isStreaming: false });
+      } else if (cmd.type === 'prompt') {
+        respondOk(cmd, child, { agentInvoked: true });
+      }
+    },
+  });
+  const client = new OmpRpcClient({
+    binPath: '/fake/omp',
+    model: 'prov/model',
+    spawn: harness.spawn,
+  });
+  await client.waitReady(1000);
+  let settled = false;
+  const run = client.runPrompt('grace test', { requestedModel: 'prov/model' });
+  run.then(() => {
+    settled = true;
+  });
+  const promptCmd = await waitFor(() => harness.last().commands.find((c) => c.type === 'prompt'));
+  const child = harness.last().child;
+
+  // 第 1 轮：开场白 + 工具调用
+  child.send({
+    type: 'message_start',
+    message: { role: 'assistant', provider: 'prov', model: 'model' },
+  });
+  child.send({
+    type: 'message_update',
+    assistantMessageEvent: { type: 'text_delta', delta: '我先检查一下代码。' },
+  });
+  child.send({
+    type: 'tool_execution_start',
+    toolCallId: 'c1',
+    toolName: 'read',
+    args: { path: 'src/a.js' },
+  });
+  child.send({
+    type: 'tool_execution_end',
+    toolCallId: 'c1',
+    toolName: 'read',
+    result: { content: [{ type: 'text', text: 'ok' }] },
+  });
+  child.send({
+    type: 'message_end',
+    message: {
+      role: 'assistant',
+      provider: 'prov',
+      model: 'model',
+      content: [
+        { type: 'text', text: '我先检查一下代码。' },
+        { type: 'toolCall', id: 'c1', name: 'read', arguments: '{}' },
+      ],
+      stopReason: 'toolUse',
+    },
+  });
+  // prompt_result 提前到达（无尾轮总结、无 agent_end）→ 应进入 250ms 宽限
+  child.send({
+    type: 'prompt_result',
+    id: promptCmd.id,
+    agentInvoked: true,
+    status: 'completed',
+    sessionSettled: true,
+  });
+  await tick(25);
+  assert.equal(settled, false);
+
+  // 尾轮总结在宽限内到达
+  child.send({
+    type: 'message_start',
+    message: { role: 'assistant', provider: 'prov', model: 'model' },
+  });
+  child.send({
+    type: 'message_update',
+    assistantMessageEvent: { type: 'text_delta', delta: '最终总结：问题在 src/a.js。' },
+  });
+  child.send({
+    type: 'message_end',
+    message: {
+      role: 'assistant',
+      provider: 'prov',
+      model: 'model',
+      content: [{ type: 'text', text: '最终总结：问题在 src/a.js。' }],
+      usage: { input: 10, output: 20, cacheRead: 3, cacheWrite: 0, totalTokens: 33 },
+    },
+  });
+
+  const res = await run;
+  assert.equal(res.ok, true);
+  assert.equal(res.terminationReason, 'completed');
+  assert.equal(res.answer, '最终总结：问题在 src/a.js。');
+  assert.equal(res.answer.includes('我先检查'), false);
+  assert.equal(res.lastNarration, '我先检查一下代码。');
+  assert.equal(res.answerMissing, false);
+  assert.equal(res.usage.contextTokens, 13);
+  assert.equal(res.liveActivity.phase, 'idle');
+  await client.close();
+});
+
+test('OmpRpcClient: prompt_result 自带终局文本时直接写入 answer 并立即结算', async () => {
+  const harness = createHarness({
+    onCommand(cmd, child) {
+      if (cmd.type === 'get_state') {
+        respondOk(cmd, child, { sessionId: 'sess-rpc-text', model: 'prov/model', isStreaming: false });
+      } else if (cmd.type === 'prompt') {
+        respondOk(cmd, child, { agentInvoked: true });
+      }
+    },
+  });
+  const client = new OmpRpcClient({
+    binPath: '/fake/omp',
+    model: 'prov/model',
+    spawn: harness.spawn,
+  });
+  await client.waitReady(1000);
+  const run = client.runPrompt('rpc text result', { requestedModel: 'prov/model' });
+  const promptCmd = await waitFor(() => harness.last().commands.find((c) => c.type === 'prompt'));
+  const child = harness.last().child;
+
+  child.send({
+    type: 'tool_execution_start',
+    toolCallId: 'c1',
+    toolName: 'read',
+    args: { path: 'src/a.js' },
+  });
+  child.send({
+    type: 'tool_execution_end',
+    toolCallId: 'c1',
+    toolName: 'read',
+    result: { content: [{ type: 'text', text: 'ok' }] },
+  });
+  child.send({
+    type: 'prompt_result',
+    id: promptCmd.id,
+    agentInvoked: true,
+    status: 'completed',
+    sessionSettled: true,
+    text: 'RPC 自带终局总结',
+  });
+
+  const res = await run;
+  assert.equal(res.ok, true);
+  assert.equal(res.answer, 'RPC 自带终局总结');
+  assert.equal(res.answerMissing, false);
+  assert.equal(res.toolCount, 1);
+  await client.close();
+});
+
+test('OmpRpcClient: 多轮工具后无终局总结返回 answerMissing 且 formatRunText 输出 NOTE', async () => {
+  const harness = createHarness({
+    onCommand(cmd, child) {
+      if (cmd.type === 'get_state') {
+        respondOk(cmd, child, { sessionId: 'sess-missing', model: 'prov/model', isStreaming: false });
+      } else if (cmd.type === 'prompt') {
+        respondOk(cmd, child, { agentInvoked: true });
+      }
+    },
+  });
+  const client = new OmpRpcClient({
+    binPath: '/fake/omp',
+    model: 'prov/model',
+    spawn: harness.spawn,
+  });
+  await client.waitReady(1000);
+  const run = client.runPrompt('missing final summary', { requestedModel: 'prov/model' });
+  const promptCmd = await waitFor(() => harness.last().commands.find((c) => c.type === 'prompt'));
+  const child = harness.last().child;
+
+  child.send({
+    type: 'message_start',
+    message: { role: 'assistant', provider: 'prov', model: 'model' },
+  });
+  child.send({
+    type: 'message_update',
+    assistantMessageEvent: { type: 'text_delta', delta: '我先看看项目结构。' },
+  });
+  child.send({
+    type: 'tool_execution_start',
+    toolCallId: 'c1',
+    toolName: 'read',
+    args: { path: 'src/a.js' },
+  });
+  child.send({
+    type: 'tool_execution_end',
+    toolCallId: 'c1',
+    toolName: 'read',
+    result: { content: [{ type: 'text', text: 'ok' }] },
+  });
+  child.send({
+    type: 'message_end',
+    message: {
+      role: 'assistant',
+      provider: 'prov',
+      model: 'model',
+      content: [
+        { type: 'text', text: '我先看看项目结构。' },
+        { type: 'toolCall', id: 'c1', name: 'read', arguments: '{"path":"src/a.js"}' },
+      ],
+      stopReason: 'toolUse',
+    },
+  });
+  child.send({
+    type: 'prompt_result',
+    id: promptCmd.id,
+    agentInvoked: true,
+    status: 'completed',
+    sessionSettled: true,
+  });
+  await tick(20);
+  child.send({
+    type: 'agent_end',
+    messages: [
+      { role: 'user', content: 'inspect repo' },
+      {
+        role: 'assistant',
+        content: [{ type: 'text', text: '我先看看项目结构。' }],
+        stopReason: 'toolUse',
+      },
+      { role: 'toolResult', toolCallId: 'c1', content: [{ type: 'text', text: 'ok' }] },
+      {
+        role: 'assistant',
+        content: [{ type: 'toolCall', id: 'c1', name: 'read', arguments: '{"path":"src/a.js"}' }],
+        stopReason: 'toolUse',
+      },
+      { role: 'toolResult', toolCallId: 'c1', content: [{ type: 'text', text: 'ok' }] },
+    ],
+  });
+
+  const res = await run;
+  assert.equal(res.ok, true);
+  assert.equal(res.answer, '');
+  assert.equal(res.answerMissing, true);
+  assert.equal(res.lastNarration, '我先看看项目结构。');
+  assert.equal(res.toolCount, 1);
+  assert.deepEqual(res.toolBreakdown, { read: 1, write: 0, other: 0 });
+  const formatted = formatRunText(res);
+  assert.ok(
+    formatted.includes(
+      '[NOTE] Subagent finished after 1 tool calls without a final summary message. Use omp_btw or inspect git diff / files directly.'
+    )
+  );
+  assert.ok(formatted.includes('Recent steps: read(src/a.js)'));
+  assert.ok(formatted.includes('Last pre-tool narration'));
+  assert.equal(formatted.includes('\n\n我先看看项目结构。'), false);
+  await client.close();
+});
+
+test('OmpRpcClient: rpc_chunk 与未知 extension_ui_request 重置 idle 并自动取消 UI', async () => {
+  const harness = createHarness({
+    onCommand(cmd, child) {
+      if (cmd.type === 'get_state') {
+        respondOk(cmd, child, { sessionId: 'sess-chunk-idle', model: 'prov/model', isStreaming: false });
+      } else if (cmd.type === 'prompt') {
+        respondOk(cmd, child, { agentInvoked: true });
+      }
+    },
+  });
+  const client = new OmpRpcClient({
+    binPath: '/fake/omp',
+    model: 'prov/model',
+    spawn: harness.spawn,
+  });
+  await client.waitReady(1000);
+  let settled = false;
+  const run = client.runPrompt('chunk stream keeps idle alive', {
+    requestedModel: 'prov/model',
+    timeoutSec: 5,
+    idleTimeoutSec: 0.2,
+  });
+  run.then(() => {
+    settled = true;
+  });
+  const promptCmd = await waitFor(() => harness.last().commands.find((c) => c.type === 'prompt'));
+  const child = harness.last().child;
+  const hasAbort = () => harness.last().commands.some((c) => c.type === 'abort');
+
+  // 大帧分片未完成，每次到达都应重置 idle（200ms）
+  await tick(100);
+  child.send({
+    type: 'rpc_chunk',
+    chunkId: 'big-frame',
+    index: 0,
+    count: 4,
+    data: Buffer.from('{"part":').toString('base64'),
+  });
+  await tick(110); // ~210ms > 原始 200ms
+  assert.equal(settled, false);
+  assert.equal(hasAbort(), false);
+
+  // 未知 UI 请求：自动取消并重置 idle
+  child.send({
+    type: 'extension_ui_request',
+    id: 'ui-unknown',
+    method: 'mystery_prompt',
+    message: 'blocked?',
+  });
+  const uiReply = await waitFor(() =>
+    harness
+      .last()
+      .commands.find((c) => c.type === 'extension_ui_response' && c.id === 'ui-unknown')
+  );
+  assert.deepEqual(uiReply, {
+    type: 'extension_ui_response',
+    id: 'ui-unknown',
+    cancelled: true,
+  });
+  await tick(110); // ~320ms：若 UI 请求未重置 idle 会在 ~300ms 超时
+  assert.equal(settled, false);
+  assert.equal(hasAbort(), false);
+
+  child.send({
+    type: 'message_start',
+    message: { role: 'assistant', provider: 'prov', model: 'model' },
+  });
+  child.send({
+    type: 'message_end',
+    message: {
+      role: 'assistant',
+      provider: 'prov',
+      model: 'model',
+      content: [{ type: 'text', text: 'chunk transfer done' }],
+      usage: { input: 1, output: 1, totalTokens: 2 },
+    },
+  });
+  child.send({
+    type: 'prompt_result',
+    id: promptCmd.id,
+    agentInvoked: true,
+    status: 'completed',
+    sessionSettled: true,
+  });
+
+  const res = await run;
+  assert.equal(res.ok, true);
+  assert.equal(res.terminationReason, 'completed');
+  assert.equal(res.answer, 'chunk transfer done');
   await client.close();
 });
 

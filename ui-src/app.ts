@@ -50,7 +50,29 @@ interface RunRecord {
   durationMs?: number | null;
   updatedAt?: number;
   createdAt?: number;
+  usage?: RunUsage;
+  liveActivity?: RunLiveActivity | null;
+  toolBreakdown?: RunToolBreakdown;
   [key: string]: unknown;
+}
+
+interface RunUsage {
+  contextTokens?: number;
+  [key: string]: unknown;
+}
+
+interface RunLiveActivity {
+  phase?: 'starting' | 'thinking' | 'writing_tool_args' | 'running_tool' | 'responding' | 'idle';
+  toolName?: string;
+  target?: string;
+  argBytes?: number;
+  lastActivityAt?: number;
+}
+
+interface RunToolBreakdown {
+  read?: number;
+  write?: number;
+  other?: number;
 }
 
 interface Settings {
@@ -126,13 +148,18 @@ interface RawEvent {
   input?: string;
   result?: string;
   isError?: boolean;
-  status?: string;
+  type?: string;
+  status?: 'running' | 'generating' | 'done' | 'error' | (string & {});
+  argBytes?: number;
+  argPreview?: string;
+  command?: string;
   // Enhanced contract fields
   startedAt?: number;
   endedAt?: number;
   durationMs?: number;
   done?: boolean;
   running?: boolean;
+  generating?: boolean;
   toolKind?: string;
   filePath?: string;
   firstLine?: string | number;
@@ -164,6 +191,11 @@ interface NormalizedToolStep {
   result: string;
   isError: boolean;
   running: boolean;
+  generating?: boolean;
+  status?: string;
+  argBytes?: number;
+  argPreview?: string;
+  command?: string;
   toolKind: ToolKind;
   filePath: string;
   firstLine: string;
@@ -286,6 +318,11 @@ const I18N = {
     thinkingLabel: '思考',
     toolInput: '输入',
     toolOutput: '输出',
+    toolCommand: '命令',
+    ctxTooltip: '最近单轮上下文大小（最新一次请求的上下文 token 数）',
+    inTooltip: '累计输入 token（本次运行所有轮次之和）',
+    generatingArgs: (size: string) => (size ? `生成参数 · ${size}` : '生成参数…'),
+    writingToolArgs: (tool: string, size: string) => (size ? `正在生成 ${tool} 参数 · ${size}` : `正在生成 ${tool} 参数…`),
     runningSlots: (a: number, q: number) => (q > 0 ? `${a} 运行中 · ${q} 排队` : `${a} 运行中`),
     modelHeading: '模型与执行',
     fallbackTag: '回退',
@@ -392,6 +429,11 @@ const I18N = {
     thinkingLabel: 'Thought',
     toolInput: 'Input',
     toolOutput: 'Output',
+    toolCommand: 'Command',
+    ctxTooltip: 'Latest single-turn context size (context tokens in the most recent request)',
+    inTooltip: 'Cumulative input tokens (sum across all turns of this run)',
+    generatingArgs: (size: string) => (size ? `generating · ${size}` : 'generating…'),
+    writingToolArgs: (tool: string, size: string) => (size ? `Generating ${tool} args · ${size}` : `Generating ${tool} args…`),
     runningSlots: (a: number, q: number) => (q > 0 ? `${a} running · ${q} queued` : `${a} running`),
     modelHeading: 'Model & Execution',
     fallbackTag: 'fallback',
@@ -495,12 +537,76 @@ function resetDetailCache() {
   detailCacheRunId = null;
 }
 
+function isRawToolEvent(ev: RawEvent | null | undefined): boolean {
+  return Boolean(ev && (ev.kind === 'tool' || ev.type === 'tool'));
+}
+
+function findRawToolEventIndex(callId: string): number {
+  if (!callId) return -1;
+  for (let i = detailEventsCache.length - 1; i >= 0; i--) {
+    const cand = detailEventsCache[i];
+    if (cand && isRawToolEvent(cand) && cand.callId !== undefined && cand.callId !== null && String(cand.callId) === callId) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+function mergeRawToolEvent(base: RawEvent, incoming: RawEvent): RawEvent {
+  const merged: RawEvent = { ...base };
+  for (const key of Object.keys(incoming) as Array<keyof RawEvent>) {
+    if (key === 'argPreview') continue;
+    const value = incoming[key];
+    if (value !== undefined) Reflect.set(merged, key, value);
+  }
+  if (base.id) merged.id = base.id;
+  if (incoming.type === 'tool' && incoming.kind !== 'tool') merged.kind = 'tool';
+  if (incoming.status === 'generating') {
+    if (typeof incoming.argPreview === 'string' && incoming.argPreview.length > 0) {
+      merged.argPreview = incoming.argPreview;
+    }
+  } else if (incoming.status === 'done' || incoming.status === 'error') {
+    delete merged.argPreview;
+    delete merged.running;
+    delete merged.generating;
+  }
+  return merged;
+}
+
+function mergeRawEventIntoCache(raw: RawEvent, allowAnonymous: boolean): boolean {
+  if (!raw) return true;
+  const ev: RawEvent = raw.type === 'tool' && raw.kind !== 'tool' ? { ...raw, kind: 'tool' } : raw;
+  const callId = ev.callId !== undefined && ev.callId !== null ? String(ev.callId) : '';
+  const toolIdx = isRawToolEvent(ev) ? findRawToolEventIndex(callId) : -1;
+  if (toolIdx >= 0) {
+    const merged = mergeRawToolEvent(detailEventsCache[toolIdx], ev);
+    detailEventsCache[toolIdx] = merged;
+    if (merged.id) detailEventsIndex.set(merged.id, toolIdx);
+    if (ev.id && ev.id !== merged.id) detailEventsIndex.set(ev.id, toolIdx);
+    return true;
+  }
+  const byId = ev.id ? detailEventsIndex.get(ev.id) : undefined;
+  if (byId !== undefined) {
+    if (isRawToolEvent(ev) && callId) detailEventsCache[byId] = mergeRawToolEvent(detailEventsCache[byId], ev);
+    else detailEventsCache[byId] = ev;
+    return true;
+  }
+  if (!ev.id) {
+    if (!allowAnonymous) return false;
+    detailEventsCache.push(ev);
+    return true;
+  }
+  detailEventsIndex.set(ev.id, detailEventsCache.length);
+  detailEventsCache.push(ev);
+  return true;
+}
+
 // Incremental detail rendering state
 let lastDetailRunId: string | null = null;
 let lastDetailSig = '';
 let lastRenderedSegments: RenderSegment[] = [];
-const userDetailsPref = new Map<string, boolean>();
 const userFoldPref = new Map<string, boolean>();
+const expandedStepGroups = new Set<string>();
 const diffExpandPref = new Map<string, boolean>();
 const segmentElMap = new Map<string, HTMLElement>();
 const renderedMarkdownMap = new WeakMap<HTMLElement, string>();
@@ -508,6 +614,66 @@ const btwSegByEl = new WeakMap<HTMLElement, Extract<RenderSegment, { kind: 'btw'
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const t = () => I18N[lang];
+
+function foldPrefKey(key: string): string {
+  const runId = (currentDetailRun && currentDetailRun.id) || selectedRunId || '';
+  return `${runId}:${key}`;
+}
+
+function getUserFoldPref(key: string): boolean | undefined {
+  return userFoldPref.get(foldPrefKey(key));
+}
+
+function setUserFoldPref(key: string, open: boolean) {
+  userFoldPref.set(foldPrefKey(key), open);
+}
+
+function markArriving(el: HTMLElement) {
+  if (el.classList.contains('is-arriving')) return;
+  el.classList.add('is-arriving');
+  window.setTimeout(() => {
+    el.classList.remove('is-arriving');
+  }, 420);
+}
+
+function setClassNameKeepingArriving(el: HTMLElement, className: string) {
+  const arriving = el.classList.contains('is-arriving');
+  el.className = className;
+  if (arriving) el.classList.add('is-arriving');
+}
+
+function setClassNameKeepingFold(el: HTMLElement, className: string) {
+  const arriving = el.classList.contains('is-arriving');
+  const open = el.classList.contains('is-open');
+  el.className = className;
+  if (arriving) el.classList.add('is-arriving');
+  if (open) el.classList.add('is-open');
+}
+
+function bindFoldControl(head: HTMLElement, onToggle: () => void) {
+  head.setAttribute('role', 'button');
+  head.tabIndex = 0;
+  head.addEventListener('click', (e) => {
+    const target = e.target as HTMLElement | null;
+    if (target && target.closest('button')) return;
+    e.preventDefault();
+    onToggle();
+  });
+  head.addEventListener('keydown', (e) => {
+    if (e.target !== head) return;
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      onToggle();
+    }
+  });
+}
+
+function toggleUserFoldEl(el: HTMLElement, head: HTMLElement, key: string) {
+  const next = !el.classList.contains('is-open');
+  setUserFoldPref(key, next);
+  el.classList.toggle('is-open', next);
+  head.setAttribute('aria-expanded', String(next));
+}
 
 function esc(s: unknown): string {
   return String(s ?? '')
@@ -754,6 +920,19 @@ function formatCompactTokens(n: number): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`;
   if (n >= 1000) return `${Math.round(n / 1000)}K`;
   return String(Math.round(n));
+}
+
+function formatCompactCount(n: number): string {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`;
+  if (n >= 1000) return `${(n / 1000).toFixed(1).replace(/\.0$/, '')}K`;
+  return String(Math.round(n));
+}
+
+function formatBytes(n: number): string {
+  if (!Number.isFinite(n) || n <= 0) return '0 B';
+  if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1).replace(/\.0$/, '')} MB`;
+  if (n >= 1024) return `${(n / 1024).toFixed(1).replace(/\.0$/, '')} KB`;
+  return `${Math.round(n)} B`;
 }
 
 function formatCost(n: number): string {
@@ -1329,6 +1508,18 @@ function renderModelPickerTitle() {
   $('model-picker-title').textContent = selectedModelValue || t().autoModel;
 }
 
+function setModelPickerOpen(open: boolean) {
+  const panel = $('model-picker-panel');
+  if (!panel) return;
+  panel.hidden = !open;
+  panel.classList.toggle('is-open', open);
+  $('model-picker-trigger').setAttribute('aria-expanded', String(open));
+  if (open) {
+    const search = $<HTMLInputElement>('model-search');
+    if (search) search.focus();
+  }
+}
+
 function renderModelPickerList() {
   if (!snapshot) return;
   const listEl = $('model-picker-list');
@@ -1376,8 +1567,7 @@ function renderModelPickerList() {
       selectedModelValue = val || null;
       renderModelPickerTitle();
       renderModelPickerList();
-      $('model-picker-panel').hidden = true;
-      $('model-picker-trigger').setAttribute('aria-expanded', 'false');
+      setModelPickerOpen(false);
     };
   });
 }
@@ -1475,13 +1665,87 @@ function updatePoolAndBadge(runs: any[], pool: Snapshot['pool']) {
   pill.classList.toggle('has-active', busy);
 }
 
+function agentRowSignature(r: any): string {
+  const displayTitle = (typeof r.title === 'string' && r.title.trim()) || r.task;
+  const preview = r.error ? r.error : (r.answer || '').replace(/\s+/g, ' ').trim();
+  const cwdShort = r.cwd ? r.cwd.split(/[\\/]/).filter(Boolean).slice(-2).join('/') : '';
+  return JSON.stringify([
+    lang,
+    String(r.id ?? ''),
+    String(r.status ?? ''),
+    displayTitle ?? '',
+    (preview || '').slice(0, 140),
+    r.error ? 1 : 0,
+    cwdShort,
+    r.source ?? '',
+    modelWithFallbackHtml(r),
+    fmtDur(r.durationMs),
+    fmtRelTime(r.updatedAt || r.createdAt),
+  ]);
+}
+
+function renderAgentRowInner(r: any): string {
+  const displayTitle = (typeof r.title === 'string' && r.title.trim()) || r.task;
+  const preview = r.error ? r.error : (r.answer || '').replace(/\s+/g, ' ').trim();
+  const cwdShort = r.cwd ? r.cwd.split(/[\\/]/).filter(Boolean).slice(-2).join('/') : '';
+  const durText = fmtDur(r.durationMs);
+  const metaParts = [modelWithFallbackHtml(r), durText ? esc(durText) : ''].filter(Boolean).join(' · ');
+  return `
+    <div class="agent-row-top">
+      <div class="agent-row-title-wrap">
+        <span class="status-dot ${statusClass(r.status)}"></span>
+        <span class="agent-row-title" title="${esc(r.task)}">${esc(displayTitle)}</span>
+      </div>
+      <div class="agent-row-right">
+        <span class="agent-row-time">${esc(fmtRelTime(r.updatedAt || r.createdAt))}</span>
+      </div>
+    </div>
+    ${preview ? `<div class="agent-row-preview ${r.error ? 'is-error' : ''}">${esc(preview.slice(0, 140))}</div>` : ''}
+    <div class="agent-row-foot">
+      <span class="agent-row-origin">${esc(cwdShort || r.source)}</span>
+      <span class="agent-row-meta">${metaParts}</span>
+    </div>
+  `;
+}
+
+function patchAgentRowEl(el: HTMLElement, r: any) {
+  const sig = agentRowSignature(r);
+  if (el.dataset.rowSig !== sig) {
+    el.dataset.rowSig = sig;
+    el.innerHTML = renderAgentRowInner(r);
+  }
+  el.dataset.runId = String(r.id ?? '');
+}
+
+function createAgentRowEl(r: any): HTMLElement {
+  const row = document.createElement('div');
+  row.className = 'agent-row';
+  row.setAttribute('role', 'button');
+  row.tabIndex = 0;
+  patchAgentRowEl(row, r);
+  const open = () => {
+    const id = row.dataset.runId || null;
+    if (id) void openDetail(id);
+  };
+  row.onclick = open;
+  row.onkeydown = (e) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      open();
+    }
+  };
+  markArriving(row);
+  return row;
+}
+
 function renderRunsList(runs: any[]) {
   const L = t();
   const listEl = $('agents-list');
   const emptyEl = $('agents-empty');
 
   if (!runs || runs.length === 0) {
-    listEl.innerHTML = '';
+    if (listEl.firstChild) listEl.textContent = '';
+    delete listEl.dataset.listSig;
     emptyEl.hidden = false;
     return;
   }
@@ -1489,59 +1753,69 @@ function renderRunsList(runs: any[]) {
 
   const running = runs.filter((r) => r.status === 'running' || r.status === 'queued');
   const finished = runs.filter((r) => r.status !== 'running' && r.status !== 'queued');
+  const listSig = JSON.stringify([
+    lang,
+    L.groupRunning,
+    L.groupHistory,
+    running.map((r) => agentRowSignature(r)),
+    finished.map((r) => agentRowSignature(r)),
+  ]);
+  if (listEl.dataset.listSig === listSig && listEl.firstElementChild) return;
+  listEl.dataset.listSig = listSig;
 
-  const renderRow = (r: any) => {
-    const displayTitle = (typeof r.title === 'string' && r.title.trim()) || r.task;
-    const preview = r.error ? r.error : (r.answer || '').replace(/\s+/g, ' ').trim();
-    const cwdShort = r.cwd ? r.cwd.split(/[\\/]/).filter(Boolean).slice(-2).join('/') : '';
-    const durText = fmtDur(r.durationMs);
-    const metaParts = [modelWithFallbackHtml(r), durText ? esc(durText) : ''].filter(Boolean).join(' · ');
-    return `
-      <div class="agent-row" role="button" tabindex="0" data-run-id="${esc(r.id)}">
-        <div class="agent-row-top">
-          <div class="agent-row-title-wrap">
-            <span class="status-dot ${statusClass(r.status)}"></span>
-            <span class="agent-row-title" title="${esc(r.task)}">${esc(displayTitle)}</span>
-          </div>
-          <div class="agent-row-right">
-            <span class="agent-row-time">${esc(fmtRelTime(r.updatedAt || r.createdAt))}</span>
-          </div>
-        </div>
-        ${preview ? `<div class="agent-row-preview ${r.error ? 'is-error' : ''}">${esc(preview.slice(0, 140))}</div>` : ''}
-        <div class="agent-row-foot">
-          <span class="agent-row-origin">${esc(cwdShort || r.source)}</span>
-          <span class="agent-row-meta">${metaParts}</span>
-        </div>
-      </div>
-    `;
+  const existing = new Map<string, HTMLElement>();
+  listEl.querySelectorAll<HTMLElement>(':scope > .agent-row').forEach((row) => {
+    const id = row.dataset.runId;
+    if (id) existing.set(id, row);
+  });
+  const getRow = (r: any): HTMLElement => {
+    const id = String(r.id ?? '');
+    let row = existing.get(id);
+    if (!row) {
+      row = createAgentRowEl(r);
+    } else {
+      patchAgentRowEl(row, r);
+    }
+    return row;
   };
 
-  const parts: string[] = [];
+  const desired: HTMLElement[] = [];
   if (running.length > 0) {
-    parts.push(`<div class="agent-group-header"><span>${esc(L.groupRunning)}</span><span class="agent-group-count">${running.length}</span></div>`);
-    parts.push(...running.map(renderRow));
+    const header = document.createElement('div');
+    header.className = 'agent-group-header';
+    const label = document.createElement('span');
+    label.textContent = L.groupRunning;
+    const count = document.createElement('span');
+    count.className = 'agent-group-count';
+    count.textContent = String(running.length);
+    header.append(label, count);
+    desired.push(header);
+    for (const r of running) desired.push(getRow(r));
   }
   if (finished.length > 0) {
     if (running.length > 0) {
-      parts.push(`<div class="agent-group-header"><span>${esc(L.groupHistory)}</span><span class="agent-group-count">${finished.length}</span></div>`);
+      const header = document.createElement('div');
+      header.className = 'agent-group-header';
+      const label = document.createElement('span');
+      label.textContent = L.groupHistory;
+      const count = document.createElement('span');
+      count.className = 'agent-group-count';
+      count.textContent = String(finished.length);
+      header.append(label, count);
+      desired.push(header);
     }
-    parts.push(...finished.map(renderRow));
+    for (const r of finished) desired.push(getRow(r));
   }
 
-  listEl.innerHTML = parts.join('');
-  listEl.querySelectorAll<HTMLElement>('.agent-row').forEach((row) => {
-    const open = () => {
-      const id = row.dataset.runId || null;
-      if (id) void openDetail(id);
-    };
-    row.onclick = open;
-    row.onkeydown = (e) => {
-      if (e.key === 'Enter' || e.key === ' ') {
-        e.preventDefault();
-        open();
-      }
-    };
-  });
+  const desiredSet = new Set(desired);
+  for (const child of Array.from(listEl.children)) {
+    if (!desiredSet.has(child as HTMLElement)) child.remove();
+  }
+  for (let i = 0; i < desired.length; i++) {
+    const node = desired[i];
+    const cur = listEl.children[i] || null;
+    if (cur !== node) listEl.insertBefore(node, cur);
+  }
 }
 
 // ---------- Incremental Streaming Detail View ----------
@@ -1916,7 +2190,11 @@ function buildTelemetry(r: any): string {
   const cacheRead = pickNum(u.cacheRead, u.cacheReadTokens, u.cache_read_input_tokens, u.cache_read, u.cacheInput);
   const cacheWrite = pickNum(u.cacheWrite, u.cacheWriteTokens, u.cache_write_input_tokens, u.cache_write, u.cacheCreation);
   const cacheTotal = (cacheRead ?? 0) + (cacheWrite ?? 0);
-  if (inp !== null) parts.push(`in ${Math.round(inp)}`);
+  const ctx = pickNum(u.contextTokens, u.context_tokens);
+  if (ctx !== null && ctx > 0) {
+    parts.push(`<span class="telemetry-tip" title="${esc(t().ctxTooltip)}">ctx ${esc(formatCompactCount(ctx))}</span>`);
+  }
+  if (inp !== null) parts.push(`<span class="telemetry-tip" title="${esc(t().inTooltip)}">in ${Math.round(inp)}</span>`);
   if (out !== null) parts.push(`out ${Math.round(out)}`);
   if (cacheTotal > 0) parts.push(`cache ${formatCompactTokens(cacheTotal)}`);
   const ttft = pickNum(r.ttftMs, u.ttftMs, u.ttft_ms, r.ttft_ms);
@@ -2067,8 +2345,10 @@ function buildDetailSegments(r: any, rawEvents: RawEvent[]): RenderSegment[] {
       const toolKind = deriveToolKind(title, ev.toolKind);
       const fields = deriveToolFields(ev, toolKind);
       const resultStr = typeof ev.result === 'string' ? ev.result : '';
-      const statusRunning = ev.running === true || ev.status === 'running';
       const hasResult = typeof ev.result === 'string';
+      const rawStatus = typeof ev.status === 'string' ? ev.status : '';
+      const generating = rawStatus === 'generating' && !hasResult;
+      const statusRunning = ev.running === true || rawStatus === 'running' || rawStatus === 'generating';
       normalized.push({
         kind: 'tool',
         key,
@@ -2079,6 +2359,11 @@ function buildDetailSegments(r: any, rawEvents: RawEvent[]): RenderSegment[] {
         result: resultStr,
         isError: Boolean(ev.isError),
         running: statusRunning && !hasResult && isLive,
+        generating,
+        status: rawStatus || (ev.running ? 'running' : hasResult ? (ev.isError ? 'error' : 'done') : undefined),
+        argBytes: typeof ev.argBytes === 'number' && Number.isFinite(ev.argBytes) ? ev.argBytes : undefined,
+        argPreview: typeof ev.argPreview === 'string' && ev.argPreview ? ev.argPreview : undefined,
+        command: typeof ev.command === 'string' && ev.command ? ev.command : undefined,
         toolKind,
         filePath: fields.filePath,
         firstLine: fields.firstLine,
@@ -2104,6 +2389,10 @@ function buildDetailSegments(r: any, rawEvents: RawEvent[]): RenderSegment[] {
         cand.result = String(ev.text || '');
         cand.isError = ev.kind === 'tool_error';
         cand.running = false;
+        cand.generating = false;
+        delete cand.argPreview;
+        if (typeof ev.command === 'string' && ev.command && !cand.command) cand.command = ev.command;
+        cand.status = ev.kind === 'tool_error' ? 'error' : 'done';
         if (typeof ev.added === 'number' && Number.isFinite(ev.added)) cand.added = ev.added;
         if (typeof ev.removed === 'number' && Number.isFinite(ev.removed)) cand.removed = ev.removed;
         if (typeof ev.diff === 'string' && ev.diff.trim()) cand.diff = ev.diff;
@@ -2292,7 +2581,11 @@ function buildDetailSegments(r: any, rawEvents: RawEvent[]): RenderSegment[] {
         ts: item.ts,
       });
     } else if (item.kind === 'tool') {
-      pending.push({ ...item, running: item.running && isLive });
+      pending.push({
+        ...item,
+        running: Boolean(item.running && isLive),
+        generating: Boolean(item.generating && isLive),
+      });
     } else if (item.kind === 'model') {
       flushSteps(false);
       segments.push({ key: item.key, kind: 'model', title: item.title, text: item.text, from: item.from, to: item.to, fallback: item.fallback, reason: item.reason });
@@ -2404,6 +2697,11 @@ function itemSignature(item: StepItem): string {
     item.key,
     item.toolKind,
     item.running ? 1 : 0,
+    item.generating ? 1 : 0,
+    item.status ?? '',
+    item.argBytes ?? '',
+    item.argPreview ?? '',
+    item.command ?? '',
     item.isError ? 1 : 0,
     item.title,
     item.summary,
@@ -2446,13 +2744,6 @@ function segmentSignature(seg: RenderSegment): string {
   return `s:${seg.key}:${seg.isLive ? 1 : 0}:${seg.durationMs}:${seg.items.map(itemSignature).join('|')}`;
 }
 
-function bindDetailsPref(det: HTMLDetailsElement, key: string, defaultOpen: boolean) {
-  const pref = userDetailsPref.has(key) ? userDetailsPref.get(key)! : defaultOpen;
-  det.open = pref;
-  det.addEventListener('toggle', () => {
-    userDetailsPref.set(key, det.open);
-  });
-}
 
 async function copyToClipboard(text: string): Promise<boolean> {
   try {
@@ -2521,14 +2812,14 @@ function updateUserToggle(wrap: HTMLElement) {
 function measureUserFold(wrap: HTMLElement) {
   const bubble = wrap.querySelector<HTMLElement>('.msg-user-bubble');
   if (!bubble) return;
-  const key = wrap.dataset.userKey || '';
+  const foldKey = wrap.dataset.foldKey || foldPrefKey(wrap.dataset.userKey || '');
   const tall = bubble.scrollHeight > 164;
   wrap.classList.toggle('has-overflow', tall);
   if (!tall) {
     wrap.classList.remove('is-collapsed', 'is-expanded');
-    userFoldPref.delete(key);
+    userFoldPref.delete(foldKey);
   } else {
-    const expanded = userFoldPref.get(key) === true;
+    const expanded = userFoldPref.get(foldKey) === true;
     wrap.classList.toggle('is-expanded', expanded);
     wrap.classList.toggle('is-collapsed', !expanded);
   }
@@ -2536,18 +2827,19 @@ function measureUserFold(wrap: HTMLElement) {
 }
 
 function toggleUserFold(wrap: HTMLElement) {
-  const key = wrap.dataset.userKey || '';
   const expanded = !wrap.classList.contains('is-expanded');
-  userFoldPref.set(key, expanded);
+  const foldKey = wrap.dataset.foldKey || foldPrefKey(wrap.dataset.userKey || '');
+  userFoldPref.set(foldKey, expanded);
   wrap.classList.toggle('is-expanded', expanded);
   wrap.classList.toggle('is-collapsed', !expanded);
   updateUserToggle(wrap);
 }
 
 function applyUserEl(el: HTMLElement, seg: Extract<RenderSegment, { kind: 'user' }>) {
-  el.className = 'msg-user';
+  setClassNameKeepingArriving(el, 'msg-user');
   el.classList.remove('has-overflow', 'is-collapsed', 'is-expanded');
   el.dataset.userKey = seg.key;
+  el.dataset.foldKey = foldPrefKey(seg.key);
   let bubble = el.querySelector<HTMLElement>(':scope > .msg-user-bubble');
   if (!bubble) {
     bubble = document.createElement('div');
@@ -2569,7 +2861,7 @@ function applyUserEl(el: HTMLElement, seg: Extract<RenderSegment, { kind: 'user'
 }
 
 function applyAssistantEl(el: HTMLElement, seg: AssistantSegment) {
-  el.className = `msg-assistant${seg.isStreaming ? ' is-streaming' : ''}`;
+  setClassNameKeepingArriving(el, `msg-assistant${seg.isStreaming ? ' is-streaming' : ''}`);
   let body = el.querySelector<HTMLElement>(':scope > .assistant-body');
   if (!body) {
     body = document.createElement('div');
@@ -2587,7 +2879,7 @@ function applyAssistantEl(el: HTMLElement, seg: AssistantSegment) {
       tel.className = 'assistant-telemetry';
       el.appendChild(tel);
     }
-    tel.textContent = seg.telemetry;
+    tel.innerHTML = seg.telemetry;
   } else if (tel) {
     tel.remove();
   }
@@ -2613,7 +2905,7 @@ function btwCopyText(seg: BtwSegment): string {
 }
 
 function applySteerEl(el: HTMLElement, seg: SteerSegment) {
-  el.className = 'steer-event';
+  setClassNameKeepingArriving(el, 'steer-event');
   el.dataset.segKey = seg.key;
   let label = el.querySelector<HTMLElement>('.steer-label');
   let text = el.querySelector<HTMLElement>('.steer-text');
@@ -2638,10 +2930,9 @@ function applySteerEl(el: HTMLElement, seg: SteerSegment) {
 function applyBtwFold(el: HTMLElement, seg: BtwSegment) {
   const collapsed = collapsedBtwKeys.has(seg.collapseKey);
   const toggle = el.querySelector<HTMLButtonElement>(':scope > .btw-header .btw-head-toggle');
-  const body = el.querySelector<HTMLElement>(':scope > .btw-body');
   const chevron = el.querySelector<HTMLElement>(':scope > .btw-header .btw-chevron');
+  el.classList.toggle('is-open', !collapsed);
   if (toggle) toggle.setAttribute('aria-expanded', String(!collapsed));
-  if (body) body.hidden = collapsed;
   if (chevron) chevron.textContent = collapsed ? '›' : '⌄';
 }
 
@@ -2694,7 +2985,13 @@ function ensureBtwSkeleton(el: HTMLElement) {
   followUps.className = 'btw-followups';
   body.append(answer, thinking, error, note, followUps);
 
-  el.replaceChildren(header, body);
+  const bodyWrap = document.createElement('div');
+  bodyWrap.className = 'tern-fold-body-wrap';
+  const bodyInner = document.createElement('div');
+  bodyInner.className = 'tern-fold-body-inner';
+  bodyInner.appendChild(body);
+  bodyWrap.appendChild(bodyInner);
+  el.replaceChildren(header, bodyWrap);
 }
 
 function applyBtwAnswerBody(answerEl: HTMLElement, answer: string, running: boolean) {
@@ -2891,7 +3188,9 @@ function applyBtwFollowUpEl(row: HTMLElement, fu: NormalizedBtwFollowUp) {
 }
 
 function applyBtwFollowUps(el: HTMLElement, seg: BtwSegment) {
-  const wrap = el.querySelector<HTMLElement>(':scope > .btw-body > .btw-followups');
+  const wrap = el.querySelector<HTMLElement>(
+    ':scope > .tern-fold-body-wrap > .tern-fold-body-inner > .btw-body > .btw-followups'
+  );
   if (!wrap) return;
   const list = seg.followUps;
   const sig = `${lang}|${list
@@ -2920,7 +3219,7 @@ function applyBtwFollowUps(el: HTMLElement, seg: BtwSegment) {
 
 function applyBtwEl(el: HTMLElement, seg: BtwSegment) {
   const running = isBtwRunning(seg);
-  el.className = `btw-block${running ? ' is-running' : ''}`;
+  setClassNameKeepingFold(el, `btw-block tern-fold${running ? ' is-running' : ''}`);
   el.dataset.segKey = seg.key;
   btwSegByEl.set(el, seg);
   ensureBtwSkeleton(el);
@@ -2936,24 +3235,27 @@ function applyBtwEl(el: HTMLElement, seg: BtwSegment) {
   applyBtwActions(el, seg);
   applyBtwFold(el, seg);
 
-  const answerEl = el.querySelector<HTMLElement>(':scope > .btw-body > .btw-answer');
+  const btwBody = el.querySelector<HTMLElement>(
+    ':scope > .tern-fold-body-wrap > .tern-fold-body-inner > .btw-body'
+  );
+  const answerEl = btwBody?.querySelector<HTMLElement>(':scope > .btw-answer') ?? null;
   if (answerEl) applyBtwAnswerBody(answerEl, seg.answer, running);
 
-  const thinkingEl = el.querySelector<HTMLElement>(':scope > .btw-body > .btw-thinking');
+  const thinkingEl = btwBody?.querySelector<HTMLElement>(':scope > .btw-thinking') ?? null;
   if (thinkingEl) {
     const show = running && !seg.answer;
     thinkingEl.hidden = !show;
     if (show) thinkingEl.textContent = t().btwThinking;
   }
 
-  const errorEl = el.querySelector<HTMLElement>(':scope > .btw-body > .btw-error');
+  const errorEl = btwBody?.querySelector<HTMLElement>(':scope > .btw-error') ?? null;
   if (errorEl) {
     const hasErr = Boolean(seg.error);
     errorEl.hidden = !hasErr;
     errorEl.textContent = hasErr ? String(seg.error) : '';
   }
 
-  const noteEl = el.querySelector<HTMLElement>(':scope > .btw-body > .btw-note');
+  const noteEl = btwBody?.querySelector<HTMLElement>(':scope > .btw-note') ?? null;
   if (noteEl) {
     const note = btwStatusNote(seg.status, Boolean(seg.answer), Boolean(seg.error), running);
     noteEl.hidden = !note;
@@ -2963,56 +3265,100 @@ function applyBtwEl(el: HTMLElement, seg: BtwSegment) {
   applyBtwFollowUps(el, seg);
 }
 
+function ensureThinkingSkeleton(el: HTMLElement) {
+  if (el.querySelector(':scope > .tern-fold-head')) return;
+  const head = document.createElement('div');
+  head.className = 'tern-fold-head thinking-head';
+
+  const marker = document.createElement('span');
+  marker.className = 'tl-marker thinking-marker';
+  marker.innerHTML = ICON_BRAIN;
+
+  const label = document.createElement('span');
+  label.className = 'thinking-label thinking-head-label';
+
+  const elapsed = document.createElement('span');
+  elapsed.className = 'thinking-label thinking-elapsed';
+  elapsed.style.flex = '1';
+  elapsed.style.minWidth = '0';
+
+  const copy = document.createElement('button');
+  copy.type = 'button';
+  copy.className = 'copy-mini';
+  copy.innerHTML = ICON_COPY;
+  copy.onclick = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    void copyText(el.dataset.rawText || '', copy);
+  };
+
+  const chevron = document.createElement('span');
+  chevron.className = 'tern-chevron thinking-chevron';
+  chevron.setAttribute('aria-hidden', 'true');
+  chevron.textContent = '▸';
+
+  head.append(marker, label, elapsed, copy, chevron);
+
+  bindFoldControl(head, () => {
+    const key = el.dataset.stepKey || '';
+    if (!key) return;
+    toggleUserFoldEl(el, head, key);
+  });
+
+  const bodyWrap = document.createElement('div');
+  bodyWrap.className = 'tern-fold-body-wrap';
+  const bodyInner = document.createElement('div');
+  bodyInner.className = 'tern-fold-body-inner';
+  const body = document.createElement('div');
+  body.className = 'msg-thinking-body';
+  bodyInner.appendChild(body);
+  bodyWrap.appendChild(bodyInner);
+  el.append(head, bodyWrap);
+}
+
 function applyThinkingEl(el: HTMLElement, item: NormalizedThinkingStep, force = false) {
+  ensureThinkingSkeleton(el);
+  const syncOpen = () => {
+    const pref = getUserFoldPref(item.key);
+    const open = pref !== undefined ? pref : Boolean(item.streaming);
+    el.classList.toggle('is-open', open);
+    const head = el.querySelector<HTMLElement>(':scope > .tern-fold-head');
+    if (head) head.setAttribute('aria-expanded', String(open));
+  };
+
   const sig = itemSignature(item);
-  if (!force && el.dataset.itemSig === sig) return;
-  el.className = `timeline-item msg-thinking${item.streaming ? ' is-streaming' : ''}`;
+  if (!force && el.dataset.itemSig === sig) {
+    syncOpen();
+    return;
+  }
+  el.dataset.itemSig = sig;
   el.dataset.stepKey = item.key;
   el.dataset.rawText = item.text;
-  el.dataset.itemSig = sig;
 
-  let marker = el.querySelector<HTMLElement>(':scope > .thinking-marker');
-  let main = el.querySelector<HTMLElement>(':scope > .thinking-main');
-  if (!marker || !main) {
-    marker = document.createElement('span');
-    marker.className = 'tl-marker thinking-marker';
-    marker.innerHTML = ICON_BRAIN;
-    main = document.createElement('div');
-    main.className = 'thinking-main';
-    const head = document.createElement('div');
-    head.className = 'thinking-head';
-    const label = document.createElement('span');
-    label.className = 'thinking-label';
-    const copy = document.createElement('button');
-    copy.type = 'button';
-    copy.className = 'copy-mini';
-    copy.innerHTML = ICON_COPY;
-    copy.onclick = (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      void copyText(el.dataset.rawText || '', copy);
-    };
-    head.append(label, copy);
-    const body = document.createElement('div');
-    body.className = 'msg-thinking-body';
-    main.append(head, body);
-    el.replaceChildren(marker, main);
+  setClassNameKeepingFold(el, `timeline-item msg-thinking tern-fold${item.streaming ? ' is-streaming' : ''}`);
+
+  const label = el.querySelector<HTMLElement>(':scope > .tern-fold-head .thinking-head-label');
+  if (label) {
+    label.textContent = t().thoughtLabel;
+    label.classList.toggle('is-live', Boolean(item.streaming));
   }
 
-  const label = el.querySelector<HTMLElement>('.thinking-label');
-  if (label) {
+  const elapsed = el.querySelector<HTMLElement>(':scope > .tern-fold-head .thinking-elapsed');
+  if (elapsed) {
     if (item.streaming) {
       const start = Number(item.startedAt || item.ts || Date.now());
-      label.dataset.liveStart = String(start);
-      label.textContent = t().thinkingElapsed(String(Math.max(0, (Date.now() - start) / 1000).toFixed(1)));
+      elapsed.dataset.liveStart = String(start);
+      elapsed.textContent = t().thinkingElapsed(Math.max(0, (Date.now() - start) / 1000).toFixed(1));
     } else {
-      delete label.dataset.liveStart;
+      delete elapsed.dataset.liveStart;
       const dur = typeof item.durationMs === 'number' && item.durationMs > 0 ? ` · ${fmtDur(item.durationMs)}` : '';
-      label.textContent = `${t().thoughtLabel}${dur}`;
+      elapsed.textContent = dur;
     }
   }
 
-  const body = el.querySelector<HTMLElement>('.msg-thinking-body');
+  const body = el.querySelector<HTMLElement>(
+    ':scope > .tern-fold-body-wrap > .tern-fold-body-inner > .msg-thinking-body'
+  );
   if (body) {
     body.classList.toggle('is-streaming', item.streaming);
     if (renderedMarkdownMap.get(body) !== item.text) {
@@ -3021,11 +3367,13 @@ function applyThinkingEl(el: HTMLElement, item: NormalizedThinkingStep, force = 
     }
   }
 
-  const copy = el.querySelector<HTMLButtonElement>('.copy-mini');
+  const copy = el.querySelector<HTMLButtonElement>(':scope > .tern-fold-head .copy-mini');
   if (copy) {
     copy.title = t().copy;
     copy.setAttribute('aria-label', t().copy);
   }
+
+  syncOpen();
 }
 
 function toolDisplayName(item: NormalizedToolStep): string {
@@ -3063,57 +3411,176 @@ function renderToolDiffHtml(item: NormalizedToolStep, parsed: ParsedDiffLine[], 
     if (line.lineNo && line.lineNo.length > maxDigits) maxDigits = line.lineNo.length;
   }
   const lnWidth = `${Math.max(2, maxDigits)}ch`;
-  const rows = parsed
-    .map((line) => {
-      if (line.type === 'gap') {
-        const label = line.gapCount && line.gapCount > 0 ? t().diffUnchanged(line.gapCount) : '···';
-        return `<div class="diff-gap">${esc(label)}</div>`;
-      }
-      const sign = line.type === 'add' ? '+' : line.type === 'del' ? '-' : '';
-      const rowClass =
-        line.type === 'add' ? ' diff-row-add' : line.type === 'del' ? ' diff-row-del' : ' diff-row-ctx';
-      return `<div class="diff-line${rowClass}"><span class="diff-ln">${esc(line.lineNo ?? '')}</span><span class="diff-sign">${esc(sign)}</span><span class="diff-code">${esc(line.text)}</span></div>`;
-    })
-    .join('');
-  const wrapClass = hasMore && expanded ? 'tool-diff-wrap is-expanded' : 'tool-diff-wrap';
+  const rowHtml = parsed.map((line) => {
+    if (line.type === 'gap') {
+      const label = line.gapCount && line.gapCount > 0 ? t().diffUnchanged(line.gapCount) : '···';
+      return `<div class="diff-gap">${esc(label)}</div>`;
+    }
+    const sign = line.type === 'add' ? '+' : line.type === 'del' ? '-' : '';
+    const rowClass =
+      line.type === 'add' ? ' diff-row-add' : line.type === 'del' ? ' diff-row-del' : ' diff-row-ctx';
+    return `<div class="diff-line${rowClass}"><span class="diff-ln">${esc(line.lineNo ?? '')}</span><span class="diff-sign">${esc(sign)}</span><span class="diff-code">${esc(line.text)}</span></div>`;
+  });
+  const firstRows = rowHtml.slice(0, limit).join('');
+  const extraRows = rowHtml.slice(limit).join('');
+  const wrapClass = hasMore ? 'tool-diff-wrap is-expanded' : 'tool-diff-wrap';
   const moreBtn = hasMore
     ? `<button type="button" class="diff-more-btn">${esc(expanded ? t().showLess : t().diffMoreLines(moreCount))}</button>`
     : '';
-  return `<div class="${wrapClass}" data-diff-key="${esc(item.key)}"><div class="tool-diff-panel" style="--diff-ln-ch:${lnWidth}"><div class="diff-scroll"><div class="diff-lines">${rows}</div></div>${hasMore ? '<div class="diff-fade" aria-hidden="true"></div>' : ''}</div>${moreBtn}</div>`;
+  const extra = hasMore
+    ? `<div class="diff-extra tern-fold${expanded ? ' is-open' : ''}" style="width:max-content;min-width:100%"><div class="tern-fold-body-wrap"><div class="tern-fold-body-inner"><div class="diff-lines">${extraRows}</div></div></div></div>`
+    : '';
+  return `<div class="${wrapClass}" data-diff-key="${esc(item.key)}"><div class="tool-diff-panel" style="--diff-ln-ch:${lnWidth}"><div class="diff-scroll"><div class="diff-lines">${firstRows}</div>${extra}</div></div>${moreBtn}</div>`;
 }
 
-function applyToolEl(det: HTMLDetailsElement, item: NormalizedToolStep, force = false) {
-  const sig = itemSignature(item);
-  if (!force && det.dataset.itemSig === sig) return;
-  det.dataset.itemSig = sig;
-  det.className = `timeline-item msg-tool${item.isError ? ' is-error' : ''}${item.running ? ' is-running' : ''}`;
-  det.dataset.stepKey = item.key;
-
-  const hasDiff =
+function toolHasDiff(item: NormalizedToolStep): boolean {
+  return (
     (item.toolKind === 'edit' || item.toolKind === 'write') &&
     typeof item.diff === 'string' &&
-    item.diff.trim().length > 0;
-  const parsedDiff = hasDiff ? parseToolDiff(item.diff || '', item.firstLine || undefined) : [];
-  const showDiff = hasDiff && parsedDiff.length > 0;
-  if (showDiff && !userDetailsPref.has(item.key)) det.open = true;
+    item.diff.trim().length > 0
+  );
+}
 
-  const sum = document.createElement('summary');
-  sum.className = 'tool-row';
+function toolHasExpandable(item: NormalizedToolStep): boolean {
+  return Boolean(
+    (item.generating && item.argPreview) ||
+      item.command ||
+      (item.input && item.input !== '{}') ||
+      item.result ||
+      toolHasDiff(item) ||
+      item.isError
+  );
+}
+
+function createToolIoBlock(kind: string): { wrap: HTMLElement; head: HTMLElement; pre: HTMLElement } {
+  const wrap = document.createElement('div');
+  wrap.className = `tool-io ${kind}`;
+  const head = document.createElement('div');
+  head.className = 'tool-io-head';
+  const pre = document.createElement('pre');
+  pre.className = 'msg-tool-pre';
+  wrap.append(head, pre);
+  return { wrap, head, pre };
+}
+
+function ensureToolSkeleton(el: HTMLElement) {
+  if (el.querySelector(':scope > .tern-fold-head')) return;
+  const head = document.createElement('div');
+  head.className = 'tern-fold-head tool-row';
 
   const marker = document.createElement('span');
   marker.className = 'tl-marker tool-marker';
-  marker.innerHTML = TOOL_ICONS[item.toolKind] || TOOL_ICONS.other;
-
   const verb = document.createElement('span');
   verb.className = 'tool-verb';
-  verb.textContent = toolDisplayName(item);
-  sum.append(marker, verb);
+  const diff = document.createElement('span');
+  diff.className = 'tool-diff';
+  diff.hidden = true;
+  const badge = document.createElement('span');
+  badge.className = 'tool-badge';
+  badge.hidden = true;
+  const target = document.createElement('span');
+  target.className = 'tool-target';
+  target.hidden = true;
+  const dur = document.createElement('span');
+  dur.className = 'tool-dur';
+  dur.hidden = true;
+  const state = document.createElement('span');
+  state.className = 'tool-state';
+  const chevron = document.createElement('span');
+  chevron.className = 'tern-chevron tool-chevron';
+  chevron.setAttribute('aria-hidden', 'true');
+  chevron.textContent = '▸';
+  chevron.hidden = true;
+  head.append(marker, verb, diff, badge, target, dur, state, chevron);
+
+  bindFoldControl(head, () => {
+    if (el.dataset.expandable !== '1') return;
+    const key = el.dataset.stepKey || '';
+    if (!key) return;
+    toggleUserFoldEl(el, head, key);
+  });
+
+  const bodyWrap = document.createElement('div');
+  bodyWrap.className = 'tern-fold-body-wrap';
+  const bodyInner = document.createElement('div');
+  bodyInner.className = 'tern-fold-body-inner';
+  const body = document.createElement('div');
+  body.className = 'msg-tool-body';
+
+  const preview = document.createElement('pre');
+  preview.className = 'tool-stream-preview';
+  preview.hidden = true;
+
+  const diffHost = document.createElement('div');
+  diffHost.className = 'tool-diff-host';
+  diffHost.hidden = true;
+
+  const commandIo = createToolIoBlock('tool-command-io');
+  commandIo.wrap.hidden = true;
+  const inputIo = createToolIoBlock('tool-input-io');
+  inputIo.wrap.hidden = true;
+  const outputIo = createToolIoBlock('tool-output-io');
+  outputIo.wrap.hidden = true;
+
+  body.append(preview, diffHost, commandIo.wrap, inputIo.wrap, outputIo.wrap);
+  bodyInner.appendChild(body);
+  bodyWrap.appendChild(bodyInner);
+  el.append(head, bodyWrap);
+}
+
+function applyToolEl(el: HTMLElement, item: NormalizedToolStep, force = false, autoOpen = false) {
+  ensureToolSkeleton(el);
+  const expandable = toolHasExpandable(item);
+  const syncOpen = () => {
+    const pref = getUserFoldPref(item.key);
+    const open = expandable && (pref !== undefined ? pref : autoOpen);
+    el.classList.toggle('is-open', open);
+    const head = el.querySelector<HTMLElement>(':scope > .tern-fold-head');
+    if (head) head.setAttribute('aria-expanded', String(open));
+  };
+
+  const sig = itemSignature(item);
+  if (!force && el.dataset.itemSig === sig) {
+    el.dataset.stepKey = item.key;
+    el.dataset.expandable = expandable ? '1' : '0';
+    syncOpen();
+    return;
+  }
+  el.dataset.itemSig = sig;
+  el.dataset.stepKey = item.key;
+  el.dataset.expandable = expandable ? '1' : '0';
+
+  setClassNameKeepingFold(
+    el,
+    `timeline-item msg-tool tool-card tern-fold${item.isError ? ' is-error' : ''}${item.running ? ' is-running' : ''}${item.generating ? ' is-generating' : ''}`
+  );
+
+  const head = el.querySelector<HTMLElement>(':scope > .tern-fold-head');
+  const marker = el.querySelector<HTMLElement>(':scope > .tern-fold-head > .tool-marker');
+  const verb = el.querySelector<HTMLElement>(':scope > .tern-fold-head > .tool-verb');
+  const diff = el.querySelector<HTMLElement>(':scope > .tern-fold-head > .tool-diff');
+  const badge = el.querySelector<HTMLElement>(':scope > .tern-fold-head > .tool-badge');
+  const target = el.querySelector<HTMLElement>(':scope > .tern-fold-head > .tool-target');
+  const dur = el.querySelector<HTMLElement>(':scope > .tern-fold-head > .tool-dur');
+  const state = el.querySelector<HTMLElement>(':scope > .tern-fold-head > .tool-state');
+  const chevron = el.querySelector<HTMLElement>(':scope > .tern-fold-head > .tool-chevron');
+  if (!head || !marker || !verb || !diff || !badge || !target || !dur || !state || !chevron) return;
+
+  const iconKey = TOOL_ICONS[item.toolKind] ? item.toolKind : 'other';
+  if (marker.dataset.iconKind !== iconKey) {
+    marker.dataset.iconKind = iconKey;
+    marker.innerHTML = TOOL_ICONS[iconKey] || TOOL_ICONS.other;
+  }
+
+  const verbText = toolDisplayName(item);
+  if (verb.textContent !== verbText) verb.textContent = verbText;
 
   const added = typeof item.added === 'number' && item.added > 0 ? item.added : 0;
   const removed = typeof item.removed === 'number' && item.removed > 0 ? item.removed : 0;
-  if (added || removed) {
-    const diff = document.createElement('span');
-    diff.className = 'tool-diff';
+  const diffSig = `${added}|${removed}`;
+  if (diff.dataset.sig !== diffSig) {
+    diff.dataset.sig = diffSig;
+    diff.textContent = '';
     if (added) {
       const a = document.createElement('span');
       a.className = 'diff-add';
@@ -3126,137 +3593,159 @@ function applyToolEl(det: HTMLDetailsElement, item: NormalizedToolStep, force = 
       d.textContent = `-${removed}`;
       diff.appendChild(d);
     }
-    sum.appendChild(diff);
   }
+  diff.hidden = !(added || removed);
 
   const badgeHtml = toolBadgeHtml(item);
-  if (badgeHtml) {
-    const badge = document.createElement('span');
-    badge.className = 'tool-badge';
-    badge.innerHTML = badgeHtml;
-    sum.appendChild(badge);
-  }
+  badge.hidden = !badgeHtml;
+  if (badgeHtml && badge.innerHTML !== badgeHtml) badge.innerHTML = badgeHtml;
 
   const targetText = toolTargetText(item);
+  target.hidden = !targetText;
   if (targetText) {
-    const target = document.createElement('span');
-    target.className = 'tool-target';
-    target.textContent = targetText;
+    if (target.textContent !== targetText) target.textContent = targetText;
     target.title = targetText;
-    sum.appendChild(target);
+  } else {
+    target.removeAttribute('title');
   }
 
-  if (typeof item.durationMs === 'number' && item.durationMs > 0) {
-    const dur = document.createElement('span');
-    dur.className = 'tool-dur';
-    dur.textContent = fmtStageDuration(item.durationMs);
-    sum.appendChild(dur);
-  }
+  const durText = typeof item.durationMs === 'number' && item.durationMs > 0 ? fmtStageDuration(item.durationMs) : '';
+  dur.hidden = !durText;
+  if (durText && dur.textContent !== durText) dur.textContent = durText;
 
-  if (item.isError) {
-    const st = document.createElement('span');
-    st.className = 'tool-state is-err';
-    st.textContent = '✕';
-    sum.appendChild(st);
-  }
-  if (item.running) {
-    const st = document.createElement('span');
-    st.className = 'tool-state tool-running';
-    st.textContent = '…';
-    sum.appendChild(st);
-  }
+  const done = !item.isError && !item.generating && !item.running;
+  state.classList.toggle('is-err', Boolean(item.isError));
+  state.classList.toggle('tool-generating', !item.isError && Boolean(item.generating));
+  state.classList.toggle('tool-running', !item.isError && !item.generating && Boolean(item.running));
+  state.classList.toggle('tool-check', done);
+  state.classList.toggle('is-done', done);
+  let stateText = '';
+  if (item.isError) stateText = '✕';
+  else if (item.generating) {
+    const sizeText = typeof item.argBytes === 'number' && item.argBytes > 0 ? formatBytes(item.argBytes) : '';
+    stateText = t().generatingArgs(sizeText);
+  } else if (item.running) stateText = '…';
+  else stateText = '✓';
+  if (state.textContent !== stateText) state.textContent = stateText;
 
-  const caret = document.createElement('span');
-  caret.className = 'tool-caret';
-  caret.setAttribute('aria-hidden', 'true');
-  caret.textContent = '▸';
-  sum.appendChild(caret);
+  chevron.hidden = !expandable;
 
-  const oldSummary = det.querySelector<HTMLElement>(':scope > summary');
-  if (oldSummary) oldSummary.replaceWith(sum);
-  else det.prepend(sum);
-
-  const oldBody = det.querySelector<HTMLElement>(':scope > .msg-tool-body');
-  const hasInput = Boolean(item.input && item.input !== '{}');
-  const hasResult = Boolean(item.result);
-  if (!showDiff && !hasInput && !hasResult) {
-    oldBody?.remove();
+  const body = el.querySelector<HTMLElement>(
+    ':scope > .tern-fold-body-wrap > .tern-fold-body-inner > .msg-tool-body'
+  );
+  if (!body) {
+    syncOpen();
     return;
   }
 
-  const body = document.createElement('div');
-  body.className = 'msg-tool-body';
-  if (showDiff) {
-    const host = document.createElement('div');
-    host.className = 'tool-diff-host';
-    host.innerHTML = renderToolDiffHtml(item, parsedDiff, diffExpandPref.get(item.key) === true);
-    body.appendChild(host);
-    const wrap = host.querySelector<HTMLElement>('.tool-diff-wrap');
-    const btn = host.querySelector<HTMLButtonElement>('.diff-more-btn');
-    if (wrap && btn && parsedDiff.length > 10) {
-      const moreCount = parsedDiff.length - 10;
-      btn.onclick = (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        const next = !wrap.classList.contains('is-expanded');
-        diffExpandPref.set(item.key, next);
-        wrap.classList.toggle('is-expanded', next);
-        btn.textContent = next ? t().showLess : t().diffMoreLines(moreCount);
-      };
+  const preview = body.querySelector<HTMLElement>(':scope > .tool-stream-preview');
+  const showPreview = Boolean(item.generating && item.argPreview);
+  if (preview) {
+    preview.hidden = !showPreview;
+    preview.classList.toggle('is-streaming', showPreview);
+    if (showPreview) {
+      const previewText = item.argPreview || '';
+      if (preview.textContent !== previewText) preview.textContent = previewText;
+    } else if (preview.textContent) {
+      preview.textContent = '';
     }
   }
-  if (hasInput) {
-    const io = document.createElement('div');
-    io.className = 'tool-io';
-    const head = document.createElement('div');
-    head.className = 'tool-io-head';
-    head.textContent = t().toolInput;
-    const pre = document.createElement('pre');
-    pre.className = 'msg-tool-pre';
-    pre.textContent = item.input;
-    io.append(head, pre);
-    body.appendChild(io);
+
+  const hasDiff = toolHasDiff(item);
+  const parsedDiff = hasDiff ? parseToolDiff(item.diff || '', item.firstLine || undefined) : [];
+  const showDiff = hasDiff && parsedDiff.length > 0;
+  const diffHost = body.querySelector<HTMLElement>(':scope > .tool-diff-host');
+  if (diffHost) {
+    if (showDiff) {
+      const diffExpanded = diffExpandPref.get(item.key) === true;
+      const diffRenderSig = `${parsedDiff.length}|${(item.diff || '').length}|${(item.diff || '').slice(-64)}|${item.firstLine || ''}|${diffExpanded ? 1 : 0}|${lang}`;
+      if (diffHost.dataset.diffSig !== diffRenderSig) {
+        diffHost.dataset.diffSig = diffRenderSig;
+        diffHost.innerHTML = renderToolDiffHtml(item, parsedDiff, diffExpanded);
+        const extra = diffHost.querySelector<HTMLElement>('.diff-extra');
+        const btn = diffHost.querySelector<HTMLButtonElement>('.diff-more-btn');
+        if (extra && btn && parsedDiff.length > 10) {
+          const moreCount = parsedDiff.length - 10;
+          btn.onclick = (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            const next = !extra.classList.contains('is-open');
+            diffExpandPref.set(item.key, next);
+            extra.classList.toggle('is-open', next);
+            btn.textContent = next ? t().showLess : t().diffMoreLines(moreCount);
+          };
+        }
+      }
+      diffHost.hidden = false;
+    } else {
+      diffHost.hidden = true;
+      if (diffHost.innerHTML) diffHost.innerHTML = '';
+      delete diffHost.dataset.diffSig;
+    }
   }
-  if (hasResult) {
-    const io = document.createElement('div');
-    io.className = `tool-io${item.isError ? ' is-err' : ''}`;
-    const head = document.createElement('div');
-    head.className = 'tool-io-head';
-    head.textContent = t().toolOutput;
-    const pre = document.createElement('pre');
-    pre.className = 'msg-tool-pre';
-    pre.textContent = item.result;
-    io.append(head, pre);
-    body.appendChild(io);
+
+  const commandText = item.command || '';
+  const commandIo = body.querySelector<HTMLElement>(':scope > .tool-command-io');
+  if (commandIo) {
+    commandIo.hidden = !commandText;
+    if (commandText) {
+      const ioHead = commandIo.querySelector<HTMLElement>(':scope > .tool-io-head');
+      const ioPre = commandIo.querySelector<HTMLElement>(':scope > .msg-tool-pre');
+      if (ioHead && ioHead.textContent !== t().toolCommand) ioHead.textContent = t().toolCommand;
+      if (ioPre && ioPre.textContent !== commandText) ioPre.textContent = commandText;
+    }
   }
-  if (oldBody) oldBody.replaceWith(body);
-  else det.appendChild(body);
+
+  const hasInput = Boolean(item.input && item.input !== '{}');
+  const inputIo = body.querySelector<HTMLElement>(':scope > .tool-input-io');
+  if (inputIo) {
+    inputIo.hidden = !hasInput;
+    if (hasInput) {
+      const ioHead = inputIo.querySelector<HTMLElement>(':scope > .tool-io-head');
+      const ioPre = inputIo.querySelector<HTMLElement>(':scope > .msg-tool-pre');
+      if (ioHead && ioHead.textContent !== t().toolInput) ioHead.textContent = t().toolInput;
+      if (ioPre && ioPre.textContent !== item.input) ioPre.textContent = item.input;
+    }
+  }
+
+  const hasResult = Boolean(item.result);
+  const showOutput = hasResult || Boolean(item.isError);
+  const outputIo = body.querySelector<HTMLElement>(':scope > .tool-output-io');
+  if (outputIo) {
+    outputIo.hidden = !showOutput;
+    outputIo.classList.toggle('is-err', Boolean(item.isError));
+    if (showOutput) {
+      const ioHead = outputIo.querySelector<HTMLElement>(':scope > .tool-io-head');
+      const ioPre = outputIo.querySelector<HTMLElement>(':scope > .msg-tool-pre');
+      if (ioHead && ioHead.textContent !== t().toolOutput) ioHead.textContent = t().toolOutput;
+      const outText = item.result || (item.isError ? item.status || '' : '');
+      if (ioPre && ioPre.textContent !== outText) ioPre.textContent = outText;
+    }
+  }
+
+  syncOpen();
 }
 
-function buildStepItemEl(item: StepItem): HTMLElement {
+function buildStepItemEl(item: StepItem, autoOpenTool = false): HTMLElement {
   if (item.kind === 'thinking') {
     const el = document.createElement('div');
     applyThinkingEl(el, item, true);
     return el;
   }
-  const det = document.createElement('details');
-  det.className = 'timeline-item msg-tool';
-  const hasInlineDiff =
-    Boolean(item.diff && item.diff.trim()) && (item.toolKind === 'edit' || item.toolKind === 'write');
-  bindDetailsPref(det, item.key, hasInlineDiff);
-  applyToolEl(det, item, true);
-  return det;
+  const card = document.createElement('div');
+  applyToolEl(card, item, true, autoOpenTool);
+  return card;
 }
 
-function updateStepItemEl(el: HTMLElement, item: StepItem) {
+function updateStepItemEl(el: HTMLElement, item: StepItem, autoOpenTool = false) {
   if (item.kind === 'thinking') {
     applyThinkingEl(el, item);
-  } else if (el instanceof HTMLDetailsElement) {
-    applyToolEl(el, item);
+  } else {
+    applyToolEl(el, item, false, autoOpenTool);
   }
 }
 
-function updateStepsHead(det: HTMLDetailsElement, seg: Extract<RenderSegment, { kind: 'steps' }>) {
+function updateStepsHead(det: HTMLElement, seg: Extract<RenderSegment, { kind: 'steps' }>) {
   det.classList.toggle('is-live', seg.isLive);
   const title = det.querySelector<HTMLElement>('.step-group-title');
   if (title) {
@@ -3316,12 +3805,97 @@ function updateStepsHead(det: HTMLDetailsElement, seg: Extract<RenderSegment, { 
   }
 }
 
-function applyStepsGroup(det: HTMLDetailsElement, seg: Extract<RenderSegment, { kind: 'steps' }>) {
+function stepFoldIconInfo(item: StepItem): { key: string; icon: string; title: string } {
+  if (item.kind === 'thinking') return { key: 'thinking', icon: ICON_BRAIN, title: t().toolThinking };
+  switch (item.toolKind) {
+    case 'read':
+    case 'search':
+    case 'web':
+      return { key: 'read-search', icon: TOOL_ICONS.search, title: t().toolNames.search };
+    case 'edit':
+    case 'write':
+      return { key: 'edit-write', icon: TOOL_ICONS.edit, title: t().toolNames.edit };
+    case 'bash':
+      return { key: 'bash', icon: TOOL_ICONS.bash, title: t().toolNames.bash };
+    default:
+      return { key: 'other', icon: TOOL_ICONS.other, title: t().toolNames.other };
+  }
+}
+
+function applyStepsGroup(det: HTMLElement, seg: Extract<RenderSegment, { kind: 'steps' }>) {
   det.dataset.stepKey = seg.key;
   updateStepsHead(det, seg);
 
-  const body = det.querySelector<HTMLElement>(':scope > .step-group-body');
+  const groupPref = getUserFoldPref(seg.key);
+  const groupOpen = groupPref !== undefined ? groupPref : true;
+  det.classList.toggle('is-open', groupOpen);
+  const groupHead = det.querySelector<HTMLElement>(':scope > .step-head');
+  if (groupHead) groupHead.setAttribute('aria-expanded', String(groupOpen));
+  const groupCaret = det.querySelector<HTMLElement>(':scope > .step-head .step-caret');
+  if (groupCaret) groupCaret.style.transform = groupOpen ? 'rotate(90deg)' : '';
+
+  const body = det.querySelector<HTMLElement>(
+    ':scope > .tern-fold-body-wrap > .tern-fold-body-inner > .step-group-body'
+  );
   if (!body) return;
+
+  const FOLD_VISIBLE = 5;
+  const total = seg.items.length;
+  const oldCount = total > FOLD_VISIBLE ? total - FOLD_VISIBLE : 0;
+  const expandKey = foldPrefKey(seg.key);
+  const expanded = oldCount > 0 && expandedStepGroups.has(expandKey);
+  const hiddenOld = expanded ? 0 : oldCount;
+
+  let pill = body.querySelector<HTMLButtonElement>(':scope > .step-fold-pill');
+  if (oldCount > 0) {
+    if (!pill) {
+      pill = document.createElement('button');
+      pill.type = 'button';
+      pill.className = 'step-fold-pill';
+      pill.style.alignSelf = 'flex-start';
+    }
+    const iconInfos: Array<{ key: string; icon: string; title: string }> = [];
+    const seen = new Set<string>();
+    for (const oldItem of seg.items.slice(0, oldCount)) {
+      const info = stepFoldIconInfo(oldItem);
+      if (seen.has(info.key)) continue;
+      seen.add(info.key);
+      iconInfos.push(info);
+    }
+    const pillSig = `${lang}|${expanded ? 1 : 0}|${oldCount}|${iconInfos.map((i) => i.key).join(',')}`;
+    if (pill.dataset.pillSig !== pillSig) {
+      pill.dataset.pillSig = pillSig;
+      const iconsEl = document.createElement('span');
+      iconsEl.className = 'step-fold-icons';
+      for (const info of iconInfos) {
+        const icon = document.createElement('span');
+        icon.innerHTML = info.icon;
+        icon.title = info.title;
+        icon.setAttribute('aria-hidden', 'true');
+        iconsEl.appendChild(icon);
+      }
+      const countEl = document.createElement('span');
+      countEl.className = 'step-fold-count';
+      countEl.textContent = expanded ? `−${oldCount}` : `+${oldCount}`;
+      pill.replaceChildren(iconsEl, countEl);
+    }
+    pill.setAttribute('aria-expanded', String(expanded));
+    pill.title = expanded ? t().showLess : t().showMore;
+    pill.setAttribute('aria-label', pill.title);
+    pill.onclick = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const key = foldPrefKey(seg.key);
+      if (expandedStepGroups.has(key)) expandedStepGroups.delete(key);
+      else expandedStepGroups.add(key);
+      applyStepsGroup(det, seg);
+    };
+    if (body.firstElementChild !== pill) body.prepend(pill);
+  } else if (pill) {
+    pill.remove();
+    pill = null;
+    expandedStepGroups.delete(expandKey);
+  }
 
   // Stable-key child reconciliation: reuse, update in place, remove stale, keep order
   const existing = new Map<string, HTMLElement>();
@@ -3335,16 +3909,36 @@ function applyStepsGroup(det: HTMLDetailsElement, seg: Extract<RenderSegment, { 
       existing.delete(k);
     }
   }
-  for (let i = 0; i < seg.items.length; i++) {
+
+  const run = currentDetailRun;
+  const runFailed = Boolean(
+    run && (run.error || /(?:fail|error|timed?[_-]?out)/i.test(String(run.status || '')))
+  );
+  const lastIdx = total - 1;
+  const pillOffset = pill ? 1 : 0;
+  for (let i = 0; i < total; i++) {
     const item = seg.items[i];
+    let autoOpenTool = false;
+    if (item.kind === 'tool' && i === lastIdx) {
+      if (seg.isLive) {
+        const active =
+          (Boolean(item.generating) && Boolean(item.argPreview)) ||
+          (Boolean(item.running) && toolHasExpandable(item));
+        const richResult = Boolean(item.result || toolHasDiff(item) || item.isError);
+        autoOpenTool = active || richResult;
+      } else {
+        autoOpenTool = runFailed && Boolean(item.isError);
+      }
+    }
     let node = existing.get(item.key);
     if (!node) {
-      node = buildStepItemEl(item);
+      node = buildStepItemEl(item, autoOpenTool);
       existing.set(item.key, node);
     } else {
-      updateStepItemEl(node, item);
+      updateStepItemEl(node, item, autoOpenTool);
     }
-    const cur = body.children[i] || null;
+    node.hidden = i < hiddenOld;
+    const cur = body.children[i + pillOffset] || null;
     if (node !== cur) body.insertBefore(node, cur);
   }
 }
@@ -3353,12 +3947,12 @@ function stepSegmentSignature(seg: Extract<RenderSegment, { kind: 'steps' }>): s
   return segmentSignature(seg);
 }
 
-function applyStepsHeadOnly(det: HTMLDetailsElement, seg: Extract<RenderSegment, { kind: 'steps' }>) {
+function applyStepsHeadOnly(det: HTMLElement, seg: Extract<RenderSegment, { kind: 'steps' }>) {
   updateStepsHead(det, seg);
 }
 
 function applyModelPill(el: HTMLElement, seg: Extract<RenderSegment, { kind: 'model' }>) {
-  el.className = 'event-pill';
+  setClassNameKeepingArriving(el, 'event-pill');
   el.dataset.segKey = seg.key;
   let label = '';
   if (seg.from || seg.to) {
@@ -3393,7 +3987,7 @@ function retryFootnoteText(seg: Extract<RenderSegment, { kind: 'retry' }>): stri
 }
 
 function applyRetryFootnote(el: HTMLElement, seg: Extract<RenderSegment, { kind: 'retry' }>) {
-  el.className = 'retry-footnote';
+  setClassNameKeepingArriving(el, 'retry-footnote');
   el.dataset.segKey = seg.key;
   const arrow = document.createElement('span');
   arrow.className = 'retry-arrow';
@@ -3406,61 +4000,78 @@ function applyRetryFootnote(el: HTMLElement, seg: Extract<RenderSegment, { kind:
 }
 
 function createSegmentEl(seg: RenderSegment): HTMLElement {
+  let el: HTMLElement;
   if (seg.kind === 'user') {
     const div = document.createElement('div');
     applyUserEl(div, seg);
-    return div;
-  }
-  if (seg.kind === 'steer') {
+    el = div;
+  } else if (seg.kind === 'steer') {
     const div = document.createElement('div');
     applySteerEl(div, seg);
-    return div;
-  }
-  if (seg.kind === 'btw') {
+    el = div;
+  } else if (seg.kind === 'btw') {
     const div = document.createElement('div');
     applyBtwEl(div, seg);
-    return div;
-  }
-  if (seg.kind === 'error') {
+    el = div;
+  } else if (seg.kind === 'error') {
     const div = document.createElement('div');
     div.className = 'msg-error';
     div.textContent = seg.text;
-    return div;
-  }
-  if (seg.kind === 'assistant') {
+    el = div;
+  } else if (seg.kind === 'assistant') {
     const div = document.createElement('div');
     applyAssistantEl(div, seg);
-    return div;
-  }
-  if (seg.kind === 'model') {
+    el = div;
+  } else if (seg.kind === 'model') {
     const div = document.createElement('div');
     applyModelPill(div, seg);
-    return div;
-  }
-  if (seg.kind === 'retry') {
+    el = div;
+  } else if (seg.kind === 'retry') {
     const div = document.createElement('div');
     applyRetryFootnote(div, seg);
-    return div;
+    el = div;
+  } else {
+    const group = document.createElement('div');
+    group.className = 'step-group tern-fold';
+
+    const head = document.createElement('div');
+    head.className = 'step-head';
+    const headLine = document.createElement('div');
+    headLine.className = 'step-head-line';
+    const title = document.createElement('span');
+    title.className = 'step-group-title';
+    const diff = document.createElement('span');
+    diff.className = 'step-diff';
+    const caret = document.createElement('span');
+    caret.className = 'step-caret tern-chevron';
+    caret.setAttribute('aria-hidden', 'true');
+    caret.textContent = '▸';
+    headLine.append(title, diff, caret);
+    const strip = document.createElement('div');
+    strip.className = 'step-type-strip';
+    head.append(headLine, strip);
+    bindFoldControl(head, () => {
+      const key = group.dataset.stepKey || '';
+      if (!key) return;
+      toggleUserFoldEl(group, head, key);
+      const caret = head.querySelector<HTMLElement>('.step-caret');
+      if (caret) caret.style.transform = group.classList.contains('is-open') ? 'rotate(90deg)' : '';
+    });
+
+    const bodyWrap = document.createElement('div');
+    bodyWrap.className = 'tern-fold-body-wrap';
+    const bodyInner = document.createElement('div');
+    bodyInner.className = 'tern-fold-body-inner';
+    const body = document.createElement('div');
+    body.className = 'step-group-body';
+    bodyInner.appendChild(body);
+    bodyWrap.appendChild(bodyInner);
+    group.append(head, bodyWrap);
+    applyStepsGroup(group, seg);
+    el = group;
   }
-  // Step group
-  const det = document.createElement('details');
-  det.className = 'step-group';
-  bindDetailsPref(det, seg.key, true);
-  const sum = document.createElement('summary');
-  sum.className = 'step-head';
-  sum.innerHTML = `
-    <div class="step-head-line">
-      <span class="step-group-title"></span>
-      <span class="step-diff"></span>
-      <span class="step-caret" aria-hidden="true">▸</span>
-    </div>
-    <div class="step-type-strip"></div>
-  `;
-  const body = document.createElement('div');
-  body.className = 'step-group-body';
-  det.append(sum, body);
-  applyStepsGroup(det, seg);
-  return det;
+  markArriving(el);
+  return el;
 }
 
 function patchSegmentEl(el: HTMLElement, seg: RenderSegment) {
@@ -3481,7 +4092,7 @@ function patchSegmentEl(el: HTMLElement, seg: RenderSegment) {
     return;
   }
   if (seg.kind === 'error') {
-    el.className = 'msg-error';
+    setClassNameKeepingArriving(el, 'msg-error');
     if (el.textContent !== seg.text) el.textContent = seg.text;
     return;
   }
@@ -3493,9 +4104,55 @@ function patchSegmentEl(el: HTMLElement, seg: RenderSegment) {
     applyRetryFootnote(el, seg);
     return;
   }
-  if (seg.kind === 'steps' && el instanceof HTMLDetailsElement) {
+  if (seg.kind === 'steps') {
     applyStepsGroup(el, seg);
   }
+}
+
+let detailScrollRaf: number | null = null;
+let lastDetailScrollHeight = 0;
+
+function updateDetailEdgeFades() {
+  const box = $('detail-messages');
+  if (!box) return;
+  const scrollable = box.clientHeight > 0 && box.scrollHeight > box.clientHeight + 1;
+  const atTop = box.scrollTop <= 2;
+  const atBottom = box.scrollTop + box.clientHeight >= box.scrollHeight - 2;
+  box.classList.toggle('has-fade-top', scrollable && !atTop);
+  box.classList.toggle('has-fade-bottom', scrollable && !atBottom);
+}
+
+function scheduleDetailScroll() {
+  if (detailScrollRaf !== null) return;
+  detailScrollRaf = requestAnimationFrame(() => {
+    detailScrollRaf = null;
+    const box = $('detail-messages');
+    if (!box || $('agent-detail-view').hidden) return;
+    box.scrollTop = box.scrollHeight;
+    lastDetailScrollHeight = box.scrollHeight;
+    updateDetailEdgeFades();
+  });
+}
+
+function resetDetailScrollTracking() {
+  if (detailScrollRaf !== null) {
+    cancelAnimationFrame(detailScrollRaf);
+    detailScrollRaf = null;
+  }
+  lastDetailScrollHeight = 0;
+  const box = $('detail-messages');
+  if (box) box.classList.remove('has-fade-top', 'has-fade-bottom');
+}
+
+function setupDetailScrollSync() {
+  const box = $('detail-messages');
+  if (!box) return;
+  box.addEventListener('scroll', () => updateDetailEdgeFades(), { passive: true });
+  if (typeof ResizeObserver !== 'undefined') {
+    const observer = new ResizeObserver(() => updateDetailEdgeFades());
+    observer.observe(box);
+  }
+  window.addEventListener('resize', () => updateDetailEdgeFades());
 }
 
 function renderDetailIncremental(r: any, events: RawEvent[]) {
@@ -3514,11 +4171,12 @@ function renderDetailIncremental(r: any, events: RawEvent[]) {
   if (isNewRun) {
     msgBox.textContent = '';
     segmentElMap.clear();
-    userDetailsPref.clear();
     userFoldPref.clear();
+    expandedStepGroups.clear();
     diffExpandPref.clear();
     lastRenderedSegments = [];
     lastDetailRunId = r.id;
+    lastDetailScrollHeight = 0;
   }
 
   const prevByKey = new Map(lastRenderedSegments.map((s) => [s.key, s]));
@@ -3551,8 +4209,13 @@ function renderDetailIncremental(r: any, events: RawEvent[]) {
   lastRenderedSegments = segments;
   lastDetailSig = fullSig;
 
-  if (isNewRun || nearBottom) {
-    msgBox.scrollTop = msgBox.scrollHeight;
+  const newScrollHeight = msgBox.scrollHeight;
+  const grew = newScrollHeight > lastDetailScrollHeight;
+  lastDetailScrollHeight = newScrollHeight;
+  if (isNewRun || (nearBottom && grew)) {
+    scheduleDetailScroll();
+  } else {
+    updateDetailEdgeFades();
   }
   syncLiveTimer();
 }
@@ -3564,6 +4227,7 @@ function resetDetailBtwState() {
   replyBtwRecordId = null;
   btwPollUntil = 0;
   btwCancelPending.clear();
+  collapsedBtwKeys.clear();
 }
 
 function hasActiveBtw(): boolean {
@@ -3589,6 +4253,11 @@ function updateComposerState() {
 
   const run = currentDetailRun;
   const status = run && typeof run.status === 'string' ? run.status : '';
+  const composerCard = document.querySelector<HTMLElement>('.detail-composer-card');
+  if (composerCard) {
+    composerCard.classList.toggle('is-running', status === 'running' || status === 'queued');
+    composerCard.classList.toggle('is-btw', btwMode || /^\/btw(?:\s|$)/.test(input.value));
+  }
   let placeholder = L.followupPlaceholderIdle;
   let sendTitle = L.sendTitle;
   if (btwMode) {
@@ -3630,14 +4299,45 @@ function isDetailLive(): boolean {
   return Boolean(currentDetailRun && (currentDetailRun.status === 'running' || currentDetailRun.status === 'queued'));
 }
 
+function resolveLiveWritingActivity(
+  r: { status?: string; liveActivity?: RunLiveActivity | null } | null | undefined
+): { toolName: string; argBytes: number | null } | null {
+  if (!r || r.status !== 'running') return null;
+  const act = r.liveActivity && typeof r.liveActivity === 'object' ? r.liveActivity : null;
+  if (!act || act.phase !== 'writing_tool_args') return null;
+  let toolName = typeof act.toolName === 'string' && act.toolName.trim() ? act.toolName.trim() : '';
+  let argBytes = typeof act.argBytes === 'number' && Number.isFinite(act.argBytes) ? act.argBytes : null;
+  if (!toolName || argBytes === null) {
+    for (let i = detailEventsCache.length - 1; i >= 0; i--) {
+      const ev = detailEventsCache[i];
+      if (!ev || !isRawToolEvent(ev) || ev.status !== 'generating') continue;
+      if (!toolName && ev.title) toolName = String(ev.title);
+      if (argBytes === null && typeof ev.argBytes === 'number' && Number.isFinite(ev.argBytes)) argBytes = ev.argBytes;
+      break;
+    }
+  }
+  return { toolName: toolName || 'tool', argBytes };
+}
+
+function syncWorkLineState() {
+  const live = isDetailLive();
+  const wrap = document.getElementById('detail-work-wrap');
+  if (wrap) wrap.classList.toggle('is-open', live);
+  const workText = document.getElementById('detail-work-text');
+  if (workText) workText.classList.toggle('is-shimmer', live);
+}
+
 function updateLiveTimers() {
   const r = currentDetailRun;
   const live = isDetailLive();
-  const workLine = document.getElementById('detail-work-line');
   const workText = document.getElementById('detail-work-text');
-  if (workLine && workText) {
-    workLine.hidden = !live;
-    if (live && r) {
+  syncWorkLineState();
+  if (live && r && workText) {
+    const writing = resolveLiveWritingActivity(r);
+    if (writing) {
+      const sizeText = writing.argBytes !== null && writing.argBytes > 0 ? formatBytes(writing.argBytes) : '';
+      workText.textContent = t().writingToolArgs(writing.toolName, sizeText);
+    } else {
       const started = Number(r.startedAt || 0);
       const queuedNoStart = r.status === 'queued' && !started;
       const start = started > 0 ? started : Number(r.createdAt || Date.now());
@@ -3668,10 +4368,15 @@ function syncLiveTimer() {
       clearInterval(liveTimer);
       liveTimer = null;
     }
-    const workLine = document.getElementById('detail-work-line');
-    if (workLine) workLine.hidden = !isDetailLive();
+    syncWorkLineState();
     if (isDetailLive()) updateLiveTimers();
   }
+}
+
+function triggerViewEnter(el: HTMLElement) {
+  el.classList.remove('view-enter');
+  void el.offsetWidth;
+  el.classList.add('view-enter');
 }
 
 function showListView() {
@@ -3684,6 +4389,7 @@ function showListView() {
   lastDetailSig = '';
   lastRenderedSegments = [];
   segmentElMap.clear();
+  resetDetailScrollTracking();
   const hint = document.getElementById('detail-composer-hint');
   if (hint) {
     hint.classList.remove('is-err');
@@ -3692,9 +4398,9 @@ function showListView() {
   document.querySelector('.detail-header')?.classList.remove('is-live');
   $('main-topbar').hidden = false;
   $('agents-list-view').hidden = false;
+  triggerViewEnter($('agents-list-view'));
   $('agent-detail-view').hidden = true;
-  const workLine = document.getElementById('detail-work-line');
-  if (workLine) workLine.hidden = true;
+  syncWorkLineState();
   syncLiveTimer();
   scheduleNextPoll();
 }
@@ -3707,6 +4413,8 @@ async function openDetail(runId: string) {
   updateComposerState();
   detailPollTick = 0;
   $('detail-messages').textContent = '';
+  resetDetailScrollTracking();
+  syncWorkLineState();
   segmentElMap.clear();
   lastRenderedSegments = [];
   lastDetailRunId = null;
@@ -3732,6 +4440,7 @@ async function openDetail(runId: string) {
   $('main-topbar').hidden = true;
   $('agents-list-view').hidden = true;
   $('agent-detail-view').hidden = false;
+  triggerViewEnter($('agent-detail-view'));
   await refreshDetail();
   syncLiveTimer();
   scheduleNextPoll();
@@ -3770,16 +4479,10 @@ async function refreshDetail(forceFull = false) {
     if (detail.mode === 'delta' && detailCacheRunId === targetId) {
       const incoming = Array.isArray(detail.events) ? detail.events : [];
       for (const ev of incoming) {
-        if (!ev || !ev.id) {
+        if (!ev) return refreshDetail(true);
+        if (!mergeRawEventIntoCache(ev, false)) {
           // Cannot merge safely without stable event ids; fall back to a full fetch.
           return refreshDetail(true);
-        }
-        const idx = detailEventsIndex.get(ev.id);
-        if (idx !== undefined) {
-          detailEventsCache[idx] = ev;
-        } else {
-          detailEventsIndex.set(ev.id, detailEventsCache.length);
-          detailEventsCache.push(ev);
         }
       }
       if (typeof detail.totalEvents === 'number' && detailEventsCache.length !== detail.totalEvents) {
@@ -3788,11 +4491,12 @@ async function refreshDetail(forceFull = false) {
       detailLastRev = typeof detail.rev === 'number' ? detail.rev : null;
     } else {
       // Full response (or legacy response without mode/rev).
-      detailEventsCache = Array.isArray(detail.events) ? detail.events.slice() : [];
+      const incoming = Array.isArray(detail.events) ? detail.events : [];
+      detailEventsCache = [];
       detailEventsIndex.clear();
-      for (let i = 0; i < detailEventsCache.length; i++) {
-        const ev = detailEventsCache[i];
-        if (ev && ev.id) detailEventsIndex.set(ev.id, i);
+      for (const ev of incoming) {
+        if (!ev) continue;
+        if (!mergeRawEventIntoCache(ev, true)) return refreshDetail(true);
       }
       detailCacheRunId = targetId;
       detailLastRev = typeof detail.rev === 'number' ? detail.rev : null;
@@ -4227,6 +4931,12 @@ $('btw-reply-clear').onclick = () => {
   updateComposerState();
   $<HTMLTextAreaElement>('followup-input').focus();
 };
+$('followup-input').addEventListener('input', () => {
+  const card = document.querySelector<HTMLElement>('.detail-composer-card');
+  if (!card) return;
+  const input = $<HTMLTextAreaElement>('followup-input');
+  card.classList.toggle('is-btw', btwMode || /^\/btw(?:\s|$)/.test(input.value));
+});
 $('followup-input').addEventListener('keydown', (e: KeyboardEvent) => {
   if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
     e.preventDefault();
@@ -4237,10 +4947,7 @@ $('followup-input').addEventListener('keydown', (e: KeyboardEvent) => {
 // Model picker dropdown toggle
 $('model-picker-trigger').onclick = () => {
   const panel = $('model-picker-panel');
-  const open = panel.hidden;
-  panel.hidden = !open;
-  $('model-picker-trigger').setAttribute('aria-expanded', String(open));
-  if (open) $<HTMLInputElement>('model-search').focus();
+  setModelPickerOpen(panel.hidden);
 };
 
 $('model-search').addEventListener('input', () => {
@@ -4323,6 +5030,7 @@ app.ontoolresult = (result) => {
 
 async function boot() {
   applyLabels();
+  setupDetailScrollSync();
   await app.connect();
   const ctx = app.getHostContext();
   if (ctx?.theme) applyDocumentTheme(ctx.theme);
@@ -4334,6 +5042,7 @@ async function boot() {
 window.addEventListener('beforeunload', () => {
   if (pollTimer !== null) clearTimeout(pollTimer);
   if (liveTimer !== null) clearInterval(liveTimer);
+  if (detailScrollRaf !== null) cancelAnimationFrame(detailScrollRaf);
 });
 
 void boot();

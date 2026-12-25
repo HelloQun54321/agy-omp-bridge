@@ -30,7 +30,7 @@ import {
   resolveRunTimeout,
 } from './lib/omp-runner.mjs';
 import { RpcSessionPool } from './lib/omp-rpc.mjs';
-import { RunStore } from './lib/run-store.mjs';
+import { formatRunningWaitLine, RunStore } from './lib/run-store.mjs';
 import { clampInt, resetUserSettings, resolveEffectiveSettings, writeUserSettings } from './lib/settings.mjs';
 import { launchTernResume, writeSystemClipboard } from './lib/tern-bin.mjs';
 import { createTitleQueue, generateRunTitle, pickTitleModel } from './lib/title-gen.mjs';
@@ -708,6 +708,7 @@ function executeManagedRun(
   const runStartedAt = Date.now();
   let progressModel = cfg.model || '';
   let latestToolCount = 0;
+  let latestToolBreakdown = { read: 0, write: 0, other: 0 };
   let progressHeartbeat = null;
   let progressFinished = false;
 
@@ -792,7 +793,17 @@ function executeManagedRun(
           costUsd: 0,
           toolCount: 0,
         };
-        runStore.update(runId, { status: 'cancelled', endedAt: Date.now(), error: res.error, durationMs: 0 });
+        runStore.update(runId, {
+          status: 'cancelled',
+          endedAt: Date.now(),
+          error: res.error,
+          durationMs: 0,
+          usage: { contextTokens: 0 },
+          toolBreakdown: { read: 0, write: 0, other: 0 },
+          answerMissing: false,
+          lastNarration: '',
+          liveActivity: null,
+        });
         writeRunResult(res, 'cancelled');
         emitFinalProgress(res);
         return res;
@@ -845,6 +856,9 @@ function executeManagedRun(
         },
         onStatsUpdate: (stats) => {
           latestToolCount = Math.max(latestToolCount, Number(stats.toolCount) || 0);
+          if (stats.toolBreakdown && typeof stats.toolBreakdown === 'object') {
+            latestToolBreakdown = { ...latestToolBreakdown, ...stats.toolBreakdown };
+          }
           runStore.update(
             runId,
             {
@@ -855,6 +869,10 @@ function executeManagedRun(
               diffAdded: stats.diffAdded,
               diffRemoved: stats.diffRemoved,
               toolCount: stats.toolCount,
+              toolBreakdown: stats.toolBreakdown
+                ? { ...stats.toolBreakdown }
+                : { ...latestToolBreakdown },
+              liveActivity: stats.liveActivity ? { ...stats.liveActivity } : null,
             },
             { persist: false }
           );
@@ -903,6 +921,12 @@ function executeManagedRun(
         usage: result.usage || null,
         costUsd: typeof result.costUsd === 'number' ? result.costUsd : null,
         toolCount: result.toolCount || 0,
+        toolBreakdown: result.toolBreakdown
+          ? { ...result.toolBreakdown }
+          : { ...latestToolBreakdown },
+        answerMissing: Boolean(result.answerMissing),
+        lastNarration: result.lastNarration || '',
+        liveActivity: null,
         ttftMs: result.ttftMs ?? null,
         tokPerSec: result.tokPerSec ?? null,
         diffAdded: result.diffAdded ?? 0,
@@ -935,6 +959,10 @@ function executeManagedRun(
         durationMs: errorResult.durationMs,
         error: errorMessage,
         toolCount: latestToolCount,
+        toolBreakdown: { ...latestToolBreakdown },
+        answerMissing: false,
+        lastNarration: '',
+        liveActivity: null,
       });
       runStore.flushEvents(runId);
       writeRunResult(errorResult, 'error');
@@ -1426,15 +1454,23 @@ async function handleWait(args, _requestId, meta) {
   emitWaitProgress(true);
 
   const now = Date.now();
+  const runningRuns = new Map();
   const summaries = jobs.map((j) => {
     if (j.done) return { job_id: j.id, done: true, ...j.result };
     // 纯读内存，避免未完成任务轮询触发磁盘事件读取
-    const run = runStore.runs.get(j.runId || j.id) || null;
-    const status = run?.status || 'running';
-    const toolCount = Number.isFinite(run?.toolCount) ? Math.max(0, Math.trunc(run.toolCount)) : 0;
+    const runId = j.runId || j.id;
+    const rec = runStore.runs.get(runId) || null;
+    if (rec) {
+      runningRuns.set(j.id, {
+        ...rec,
+        events: runStore.events.get(runId) || [],
+      });
+    }
+    const status = rec?.status || 'running';
+    const toolCount = Number.isFinite(rec?.toolCount) ? Math.max(0, Math.trunc(rec.toolCount)) : 0;
     const startedAt =
-      typeof run?.startedAt === 'number' && Number.isFinite(run.startedAt) && run.startedAt > 0
-        ? run.startedAt
+      typeof rec?.startedAt === 'number' && Number.isFinite(rec.startedAt) && rec.startedAt > 0
+        ? rec.startedAt
         : j.createdAt;
     const elapsedMs = Math.max(0, now - startedAt);
     return { job_id: j.id, done: false, status, toolCount, elapsedMs };
@@ -1443,8 +1479,12 @@ async function handleWait(args, _requestId, meta) {
   const text = summaries
     .map((s) => {
       if (s.done) return formatRunText(s, s.job_id);
-      const elapsedSec = Math.round((s.elapsedMs || 0) / 1000);
-      return `[${s.job_id}] still ${s.status} (tools=${s.toolCount || 0}, ${elapsedSec}s)`;
+      const run = runningRuns.get(s.job_id) || {
+        status: s.status,
+        toolCount: s.toolCount,
+        startedAt: now - s.elapsedMs,
+      };
+      return formatRunningWaitLine(s.job_id, run, now);
     })
     .join('\n\n---\n\n');
 

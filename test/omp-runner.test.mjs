@@ -3,8 +3,15 @@ import assert from 'node:assert/strict';
 import {
   createOmpEventProcessor,
   extractInterruptProgress,
+  extractTextFromContent,
+  extractToolArgPreview,
+  hasToolCallInContent,
   resolveFinalAnswer,
 } from '../lib/omp-runner.mjs';
+
+function tick(ms = 0) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 test('createOmpEventProcessor: thinking 计时与 message_end 校准', () => {
   const events = [];
@@ -88,6 +95,7 @@ test('createOmpEventProcessor: thinking 计时与 message_end 校准', () => {
     cacheWrite: 1,
     totalTokens: 33,
     reasoningTokens: 5,
+    contextTokens: 13,
   });
 
   const lastStats = stats.at(-1);
@@ -101,6 +109,7 @@ test('createOmpEventProcessor: thinking 计时与 message_end 校准', () => {
     cacheWrite: 1,
     totalTokens: 33,
     reasoningTokens: 5,
+    contextTokens: 13,
   });
 });
 
@@ -337,7 +346,9 @@ test('createOmpEventProcessor: ttftMs / tokPerSec 与 onStatsUpdate', () => {
   });
   assert.equal(proc.state.streamedText, 'Hello');
   assert.equal(proc.state.ttftMs >= 1000, true);
-  assert.equal(stats.length, 0);
+  assert.equal(proc.state.liveActivity.phase, 'responding');
+  assert.equal(stats.length, 1);
+  assert.equal(stats[0].liveActivity.phase, 'responding');
 
   proc.handleJsonEvent({
     type: 'message_end',
@@ -351,10 +362,12 @@ test('createOmpEventProcessor: ttftMs / tokPerSec 与 onStatsUpdate', () => {
 
   assert.equal(proc.state.answer, 'Hello world');
   assert.equal(proc.state.tokPerSec, 20);
-  assert.equal(stats.length, 1);
-  assert.equal(stats[0].ttftMs, proc.state.ttftMs);
-  assert.equal(stats[0].tokPerSec, 20);
-  assert.equal(stats[0].usage.output, 30);
+  assert.equal(stats.length, 2);
+  const lastStats = stats.at(-1);
+  assert.equal(lastStats.ttftMs, proc.state.ttftMs);
+  assert.equal(lastStats.tokPerSec, 20);
+  assert.equal(lastStats.usage.output, 30);
+  assert.equal(lastStats.liveActivity.phase, 'idle');
 });
 
 test('createOmpEventProcessor + resolveFinalAnswer: 中断时保留最新轮半篇结论', () => {
@@ -581,4 +594,336 @@ test('createOmpEventProcessor + extractInterruptProgress: recentTools 裁剪、�
   assert.ok(progress.lastThinkingTail.length <= 400);
   assert.equal(progress.lastThinkingTail.includes(secret), false);
   assert.ok(progress.lastThinkingTail.includes('[REDACTED]'));
+
+  assert.equal(extractTextFromContent('plain string'), 'plain string');
+  assert.equal(
+    extractTextFromContent([
+      { type: 'output_text', text: 'a' },
+      'b',
+      { type: 'text', text: 'c' },
+    ]),
+    'a\nb\nc'
+  );
+  assert.equal(hasToolCallInContent([{ type: 'toolCall' }]), true);
+  assert.equal(hasToolCallInContent([{ type: 'tool_use' }]), true);
+  assert.equal(hasToolCallInContent([{ type: 'toolUse' }]), true);
+  assert.equal(hasToolCallInContent([{ type: 'text', text: 'x' }]), false);
+});
+
+test('createOmpEventProcessor + resolveFinalAnswer: 多轮工具后尾轮无总结，绝不返回第 1 轮开场白', () => {
+  const proc = createOmpEventProcessor({ model: 'prov/model' });
+
+  // Turn 1：开场白 + 工具调用
+  proc.handleJsonEvent({ type: 'turn_start' });
+  proc.handleJsonEvent({
+    type: 'message_start',
+    message: { role: 'assistant', provider: 'prov', model: 'model' },
+  });
+  proc.handleJsonEvent({
+    type: 'message_update',
+    assistantMessageEvent: { type: 'text_delta', delta: '我先检查一下项目结构。' },
+  });
+  proc.handleJsonEvent({
+    type: 'message_update',
+    assistantMessageEvent: {
+      type: 'toolcall_start',
+      contentIndex: 0,
+      toolCall: { id: 'c1', name: 'read' },
+    },
+  });
+  proc.handleJsonEvent({
+    type: 'message_end',
+    message: {
+      role: 'assistant',
+      content: [
+        { type: 'text', text: '我先检查一下项目结构。' },
+        { type: 'toolCall', id: 'c1', name: 'read', arguments: '{"path":"a.js"}' },
+      ],
+      stopReason: 'toolUse',
+      usage: { input: 10, output: 5 },
+    },
+  });
+  assert.equal(proc.state.answer, '');
+  assert.equal(proc.state.lastNarration, '我先检查一下项目结构。');
+  assert.equal(proc.state.answerStale, true);
+  proc.handleJsonEvent({
+    type: 'tool_execution_start',
+    toolCallId: 'c1',
+    toolName: 'read',
+    args: { path: 'a.js' },
+  });
+  proc.handleJsonEvent({
+    type: 'tool_execution_end',
+    toolCallId: 'c1',
+    toolName: 'read',
+    result: { content: [{ type: 'text', text: 'ok' }] },
+  });
+
+  // Turn 2：只有 tool_call，没有总结文本
+  proc.handleJsonEvent({ type: 'turn_start' });
+  proc.handleJsonEvent({
+    type: 'message_start',
+    message: { role: 'assistant', provider: 'prov', model: 'model' },
+  });
+  proc.handleJsonEvent({
+    type: 'message_update',
+    assistantMessageEvent: {
+      type: 'toolcall_start',
+      contentIndex: 0,
+      toolCall: { id: 'c2', name: 'read' },
+    },
+  });
+  proc.handleJsonEvent({
+    type: 'message_end',
+    message: {
+      role: 'assistant',
+      content: [{ type: 'toolCall', id: 'c2', name: 'read', arguments: '{"path":"b.js"}' }],
+      stopReason: 'toolUse',
+      usage: { input: 10, output: 5, cacheRead: 2 },
+    },
+  });
+  proc.handleJsonEvent({
+    type: 'tool_execution_start',
+    toolCallId: 'c2',
+    toolName: 'read',
+    args: { path: 'b.js' },
+  });
+  proc.handleJsonEvent({
+    type: 'tool_execution_end',
+    toolCallId: 'c2',
+    toolName: 'read',
+    result: { content: [{ type: 'text', text: 'ok' }] },
+  });
+
+  // agent_end 绝不跨过工具记录/带工具 assistant 回溯去捞第 1 轮开场白
+  proc.handleJsonEvent({
+    type: 'agent_end',
+    messages: [
+      { role: 'user', content: 'check project' },
+      {
+        role: 'assistant',
+        content: [{ type: 'text', text: '我先检查一下项目结构。' }],
+        stopReason: 'toolUse',
+      },
+      { role: 'toolResult', toolCallId: 'c1', content: [{ type: 'text', text: 'ok' }] },
+      {
+        role: 'assistant',
+        content: [{ type: 'toolCall', id: 'c2', name: 'read', arguments: '{"path":"b.js"}' }],
+        stopReason: 'toolUse',
+      },
+      { role: 'toolResult', toolCallId: 'c2', content: [{ type: 'text', text: 'ok' }] },
+    ],
+  });
+  assert.equal(proc.state.agentEnded, true);
+  assert.equal(proc.state.answer, '');
+  assert.equal(proc.state.lastNarration, '我先检查一下项目结构。');
+  assert.equal(resolveFinalAnswer(proc.state, { interrupted: false }), '');
+  assert.equal(proc.state.toolCount, 2);
+  assert.equal(proc.state.usage.contextTokens, 12);
+});
+
+test('createOmpEventProcessor: toolcall_start/delta 节流 generating、argBytes、target 与 liveActivity', async () => {
+  const events = [];
+  const stats = [];
+  const proc = createOmpEventProcessor({
+    model: 'prov/model',
+    onEvent: (ev) => events.push(ev),
+    onStatsUpdate: (s) => stats.push(s),
+  });
+
+  proc.handleJsonEvent({
+    type: 'message_start',
+    message: { role: 'assistant', provider: 'prov', model: 'model' },
+  });
+  proc.handleJsonEvent({
+    type: 'message_update',
+    assistantMessageEvent: {
+      type: 'toolcall_start',
+      contentIndex: 0,
+      toolCall: { id: 'call-stream', name: 'read', arguments: '' },
+      partial: {
+        content: [{ type: 'toolCall', id: 'call-stream', name: 'read', arguments: '' }],
+      },
+    },
+  });
+  proc.handleJsonEvent({
+    type: 'message_update',
+    assistantMessageEvent: { type: 'toolcall_delta', contentIndex: 0, delta: '{"pa' },
+  });
+  proc.handleJsonEvent({
+    type: 'message_update',
+    assistantMessageEvent: {
+      type: 'toolcall_delta',
+      contentIndex: 0,
+      delta: 'th":"src/app.js"}',
+    },
+  });
+
+  const generatingAtStart = events.filter((e) => e.kind === 'tool' && e.status === 'generating');
+  assert.equal(generatingAtStart.length, 1);
+  assert.equal(generatingAtStart[0].type, 'tool');
+  assert.equal(generatingAtStart[0].callId, 'call-stream');
+  assert.equal(generatingAtStart[0].name, 'read');
+  assert.equal(generatingAtStart[0].status, 'generating');
+  assert.equal(typeof generatingAtStart[0].ts, 'number');
+  assert.equal(proc.state.currentTurnHasToolCall, true);
+  assert.equal(proc.state.phase, 'writing_tool_args');
+  assert.equal(proc.state.liveActivity.phase, 'writing_tool_args');
+  assert.equal(proc.state.liveActivity.toolName, 'read');
+  assert.equal(proc.state.liveActivity.target, 'src/app.js');
+  assert.equal(proc.state.activeToolStream.target, 'src/app.js');
+
+  const fastArgBytes = Buffer.byteLength('{"pa' + 'th":"src/app.js"}', 'utf8');
+  assert.equal(proc.state.liveActivity.argBytes, fastArgBytes);
+  assert.equal(stats.at(-1).liveActivity.phase, 'writing_tool_args');
+  assert.deepEqual(stats.at(-1).toolBreakdown, { read: 0, write: 0, other: 0 });
+
+  // 节流窗口内多次 delta 不重复发射 generating 事件
+  await tick(1550);
+  proc.handleJsonEvent({
+    type: 'message_update',
+    assistantMessageEvent: { type: 'toolcall_delta', contentIndex: 0, delta: ' ' },
+  });
+  const generatingAfter = events.filter((e) => e.kind === 'tool' && e.status === 'generating');
+  assert.equal(generatingAfter.length, 2);
+  const fullArgBytes = fastArgBytes + Buffer.byteLength(' ', 'utf8');
+  assert.equal(generatingAfter[1].argBytes, fullArgBytes);
+  assert.equal(generatingAfter[1].target, 'src/app.js');
+  assert.equal(generatingAfter[1].argBytes > generatingAfter[0].argBytes, true);
+  assert.equal(stats.at(-1).liveActivity.phase, 'writing_tool_args');
+  assert.equal(stats.at(-1).liveActivity.argBytes, fullArgBytes);
+});
+
+test('extractToolArgPreview: 半截 JSON 提取 command/content、反转义与尾部裁剪', () => {
+  // 未闭合引号的 command 片段，反转义 \" \n \t
+  assert.equal(
+    extractToolArgPreview('{"command":"echo \\"hi\\"\\nprintf\\tline', 'bash'),
+    'echo "hi"\nprintf  line'
+  );
+  // 未闭合的 content 片段
+  assert.equal(
+    extractToolArgPreview('{"path":"a.md","content":"hello\\nworld', 'write'),
+    'hello\nworld'
+  );
+  // 键名优先级：command 在 content 之前
+  assert.equal(extractToolArgPreview('{"content":"body","command":"ls -la"}', 'bash'), 'ls -la');
+  // new_string / newText / replacement / text / code / script 均可命中
+  assert.equal(extractToolArgPreview('{"new_string":"a\\nb', 'edit'), 'a\nb');
+  assert.equal(extractToolArgPreview('{"newText":"changed', 'edit'), 'changed');
+  assert.equal(extractToolArgPreview('{"replacement":"patched', 'edit'), 'patched');
+  assert.equal(extractToolArgPreview('{"text":"plain text', 'todo'), 'plain text');
+  assert.equal(extractToolArgPreview('{"code":"const x = 1;', 'write'), 'const x = 1;');
+  assert.equal(extractToolArgPreview('{"script":"#!/bin/bash', 'bash'), '#!/bin/bash');
+
+  // 多行：首尾空行去除，超过 8 行只保留尾部 8 行
+  const twelve = Array.from({ length: 12 }, (_, i) => `line-${i + 1}`);
+  const rawMulti = '{"content":"\\n' + twelve.join('\\n') + '\\n\\n';
+  assert.equal(extractToolArgPreview(rawMulti, 'write'), twelve.slice(-8).join('\n'));
+
+  // 超长单行：总长 ≤ 600 且保留尾部
+  const longLine = 'x'.repeat(1000);
+  const previewLong = extractToolArgPreview(`{"content":"${longLine}`, 'write');
+  assert.equal(previewLong.length, 600);
+  assert.equal(previewLong, longLine.slice(-600));
+
+  // 尾部残缺反斜杠与残缺 \u 转义不崩溃
+  assert.equal(
+    extractToolArgPreview('{"command":"echo' + String.fromCharCode(92), 'bash'),
+    'echo'
+  );
+  const partialUnicode = extractToolArgPreview('{"content":"ab\\u12', 'write');
+  assert.equal(typeof partialUnicode, 'string');
+  assert.equal(partialUnicode.startsWith('ab'), true);
+
+  // 兜底：非 JSON / 未命中键，去除明显开头 { 噪音并 trim
+  assert.equal(extractToolArgPreview('  { const a = 1;  ', ''), 'const a = 1;');
+  assert.equal(extractToolArgPreview('  plain text line  ', ''), 'plain text line');
+  assert.equal(extractToolArgPreview('{"path":"src/a.js"}', 'read'), '"path":"src/a.js"}');
+  assert.equal(extractToolArgPreview('', 'bash'), '');
+  assert.equal(extractToolArgPreview('   ', 'bash'), '');
+});
+
+test('createOmpEventProcessor: usage.contextTokens 取最新单轮上下文且 toolBreakdown 分类', () => {
+  const proc = createOmpEventProcessor({ model: 'prov/model' });
+
+  for (const [toolCallId, toolName, args] of [
+    ['r1', 'read', { path: 'a.js' }],
+    ['g1', 'grep', { pattern: 'needle' }],
+    ['w1', 'edit', { path: 'a.js' }],
+    ['b1', 'bash', { command: 'npm test' }],
+    ['o1', 'todo', {}],
+  ]) {
+    proc.handleJsonEvent({ type: 'tool_execution_start', toolCallId, toolName, args });
+  }
+  assert.equal(proc.state.toolCount, 5);
+  assert.deepEqual(proc.state.toolBreakdown, { read: 2, write: 2, other: 1 });
+
+  proc.handleJsonEvent({
+    type: 'message_start',
+    message: { role: 'assistant', provider: 'prov', model: 'model' },
+  });
+  proc.handleJsonEvent({
+    type: 'message_end',
+    message: {
+      role: 'assistant',
+      content: [{ type: 'text', text: 'turn1' }],
+      usage: { input: 1000, output: 10, cacheRead: 500, cacheWrite: 200, totalTokens: 1710 },
+    },
+  });
+  assert.equal(proc.state.answer, 'turn1');
+  assert.equal(proc.state.usage.contextTokens, 1700);
+  assert.equal(proc.state.usage.input, 1000);
+
+  proc.handleJsonEvent({
+    type: 'message_start',
+    message: { role: 'assistant', provider: 'prov', model: 'model' },
+  });
+  proc.handleJsonEvent({
+    type: 'message_end',
+    message: {
+      role: 'assistant',
+      content: [{ type: 'text', text: 'turn2' }],
+      usage: { input: 300, output: 5, cacheRead: 100, cacheWrite: 0, totalTokens: 405 },
+    },
+  });
+  assert.equal(proc.state.answer, 'turn2');
+  assert.equal(proc.state.usage.contextTokens, 400);
+  assert.equal(proc.state.usage.input, 1300);
+  assert.equal(proc.state.usage.totalTokens, 2115);
+});
+
+test('createOmpEventProcessor: emitToolEvent 发射 running 与 target（tool_execution_start / toolcall_end）', () => {
+  const events = [];
+  const proc = createOmpEventProcessor({
+    model: 'prov/model',
+    onEvent: (ev) => events.push(ev),
+  });
+
+  proc.handleJsonEvent({
+    type: 'tool_execution_start',
+    toolCallId: 'c-start',
+    toolName: 'bash',
+    args: { command: 'npm test' },
+  });
+  let toolEv = events.find((e) => e.kind === 'tool');
+  assert.ok(toolEv);
+  assert.equal(toolEv.callId, 'c-start');
+  assert.equal(toolEv.title, 'bash');
+  assert.equal(toolEv.status, 'running');
+  assert.equal(toolEv.target, 'npm test');
+
+  events.length = 0;
+  proc.handleJsonEvent({
+    type: 'message_update',
+    assistantMessageEvent: {
+      type: 'toolcall_end',
+      toolCall: { id: 'c-end', name: 'read', arguments: '{"path":"src/a.ts"}' },
+    },
+  });
+  toolEv = events.find((e) => e.kind === 'tool');
+  assert.ok(toolEv);
+  assert.equal(toolEv.callId, 'c-end');
+  assert.equal(toolEv.title, 'read');
+  assert.equal(toolEv.status, 'running');
+  assert.equal(toolEv.target, 'src/a.ts');
 });

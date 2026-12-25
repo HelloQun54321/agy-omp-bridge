@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { RunStore } from '../lib/run-store.mjs';
+import { formatRunningWaitLine, RunStore } from '../lib/run-store.mjs';
+import { createOmpEventProcessor } from '../lib/omp-runner.mjs';
 
 async function withTempRunStore(fn) {
   const dir = mkdtempSync(path.join(tmpdir(), 'agy-omp-test-'));
@@ -633,5 +634,615 @@ test('RunStore: btw 事件首次追加、同 recordId 原地增量更新、递�
       persistedAgain.find((e) => e.kind === 'btw' && e.recordId === 'rec-2').status,
       'error'
     );
+  });
+});
+
+test('RunStore: 同 callId 的 tool 事件 generating→running→done 原地合并且增量轮询可见', async () => {
+  await withTempRunStore(async (dir) => {
+    const store = new RunStore(dir);
+    store.create({ id: 'run-tool', task: 'tool task', status: 'running' });
+    const baseRev = store.getDetail('run-tool').rev;
+
+    // 仅传 type: 'tool' 也应识别为 tool 事件
+    store.appendEvent('run-tool', {
+      type: 'tool',
+      callId: 'call-1',
+      title: 'write',
+      target: 'a.ts',
+      status: 'generating',
+      argBytes: 100,
+      ts: 1000,
+    });
+
+    let detail = store.getDetail('run-tool');
+    let toolEvents = detail.events.filter((e) => e.kind === 'tool');
+    assert.equal(toolEvents.length, 1);
+    const firstTs = toolEvents[0].ts;
+    assert.equal(firstTs, 1000);
+    assert.equal(toolEvents[0].status, 'generating');
+    assert.equal(toolEvents[0].argBytes, 100);
+    assert.equal(toolEvents[0].target, 'a.ts');
+    const revAfterFirst = detail.rev;
+    assert.equal(revAfterFirst, baseRev + 1);
+
+    // 多次 argBytes 增长：原地更新，不新增事件行，保留首次 ts
+    store.appendEvent('run-tool', {
+      kind: 'tool',
+      callId: 'call-1',
+      title: 'write',
+      target: 'a.ts',
+      status: 'generating',
+      argBytes: 500,
+      ts: 2000,
+    });
+    store.appendEvent('run-tool', {
+      kind: 'tool',
+      callId: 'call-1',
+      title: 'write',
+      target: 'a.ts',
+      status: 'generating',
+      argBytes: 12698,
+      ts: 3000,
+    });
+    detail = store.getDetail('run-tool');
+    toolEvents = detail.events.filter((e) => e.kind === 'tool');
+    assert.equal(toolEvents.length, 1);
+    assert.equal(toolEvents[0].ts, firstTs);
+    assert.equal(toolEvents[0].argBytes, 12698);
+    assert.equal(toolEvents[0].status, 'generating');
+    assert.equal(toolEvents[0].rev, detail.rev);
+
+    // 增量轮询拿到更新后的 argBytes
+    const deltaGenerating = store.getDetail('run-tool', { sinceRev: revAfterFirst });
+    assert.equal(deltaGenerating.mode, 'delta');
+    assert.equal(deltaGenerating.events.length, 1);
+    assert.equal(deltaGenerating.events[0].kind, 'tool');
+    assert.equal(deltaGenerating.events[0].argBytes, 12698);
+    assert.equal(deltaGenerating.events[0].rev, detail.rev);
+
+    // running：合并 status / durationMs / summary
+    const revBeforeRunning = detail.rev;
+    store.appendEvent('run-tool', {
+      kind: 'tool',
+      callId: 'call-1',
+      title: 'write',
+      target: 'a.ts',
+      status: 'running',
+      argBytes: 12698,
+      durationMs: 50,
+      summary: 'writing a.ts',
+    });
+    detail = store.getDetail('run-tool');
+    toolEvents = detail.events.filter((e) => e.kind === 'tool');
+    assert.equal(toolEvents.length, 1);
+    assert.equal(toolEvents[0].status, 'running');
+    assert.equal(toolEvents[0].durationMs, 50);
+    assert.equal(toolEvents[0].summary, 'writing a.ts');
+    assert.equal(toolEvents[0].ts, firstTs);
+    const deltaRunning = store.getDetail('run-tool', { sinceRev: revBeforeRunning });
+    assert.equal(deltaRunning.mode, 'delta');
+    assert.equal(deltaRunning.events.length, 1);
+    assert.equal(deltaRunning.events[0].status, 'running');
+
+    // done：合并 status / durationMs / summary / diff
+    const revBeforeDone = detail.rev;
+    store.appendEvent('run-tool', {
+      kind: 'tool',
+      callId: 'call-1',
+      title: 'write',
+      target: 'a.ts',
+      status: 'done',
+      argBytes: 12698,
+      durationMs: 120,
+      summary: 'wrote a.ts',
+      diff: '+line',
+    });
+    detail = store.getDetail('run-tool');
+    toolEvents = detail.events.filter((e) => e.kind === 'tool');
+    assert.equal(toolEvents.length, 1);
+    assert.equal(toolEvents[0].status, 'done');
+    assert.equal(toolEvents[0].durationMs, 120);
+    assert.equal(toolEvents[0].summary, 'wrote a.ts');
+    assert.equal(toolEvents[0].diff, '+line');
+    assert.equal(toolEvents[0].ts, firstTs);
+    const deltaDone = store.getDetail('run-tool', { sinceRev: revBeforeDone });
+    assert.equal(deltaDone.mode, 'delta');
+    assert.equal(deltaDone.events.length, 1);
+    assert.equal(deltaDone.events[0].status, 'done');
+    assert.equal(deltaDone.events[0].diff, '+line');
+
+    // 不同 callId 正常追加
+    store.appendEvent('run-tool', {
+      kind: 'tool',
+      callId: 'call-2',
+      title: 'read',
+      target: 'b.ts',
+      status: 'running',
+    });
+    detail = store.getDetail('run-tool');
+    assert.equal(detail.events.filter((e) => e.kind === 'tool').length, 2);
+  });
+});
+
+test('RunStore: liveActivity、toolBreakdown 与 usage.contextTokens 在 create/beginTurn/getListItem/getDetail 透传', async () => {
+  await withTempRunStore(async (dir) => {
+    const store = new RunStore(dir);
+    const created = store.create({ id: 'run-live', task: 'live task', status: 'running' });
+    assert.equal(created.liveActivity, null);
+    assert.deepEqual(created.toolBreakdown, { read: 0, write: 0, other: 0 });
+    assert.equal(created.usage.contextTokens, 0);
+
+    const liveActivity = {
+      phase: 'writing_tool_args',
+      toolName: 'write',
+      target: 'a.ts',
+      argBytes: 12698,
+      lastActivityAt: 5000,
+    };
+    store.update('run-live', {
+      liveActivity,
+      toolBreakdown: { read: 16, write: 2, other: 0 },
+      usage: { contextTokens: 48200, totalTokens: 100000 },
+    });
+
+    let item = store.getListItem('run-live');
+    assert.deepEqual(item.liveActivity, liveActivity);
+    assert.deepEqual(item.toolBreakdown, { read: 16, write: 2, other: 0 });
+    assert.equal(item.usage.contextTokens, 48200);
+    assert.equal(item.usage.totalTokens, 100000);
+
+    let detail = store.getDetail('run-live');
+    assert.deepEqual(detail.run.liveActivity, liveActivity);
+    assert.deepEqual(detail.run.toolBreakdown, { read: 16, write: 2, other: 0 });
+    assert.equal(detail.run.usage.contextTokens, 48200);
+    assert.deepEqual(store.list(10)[0].liveActivity, liveActivity);
+    assert.deepEqual(store.list(10)[0].toolBreakdown, { read: 16, write: 2, other: 0 });
+
+    // beginTurn 重置 liveActivity / toolBreakdown / usage.contextTokens
+    store.beginTurn('run-live', { task: 'next task', status: 'queued' });
+    item = store.getListItem('run-live');
+    assert.equal(item.liveActivity, null);
+    assert.deepEqual(item.toolBreakdown, { read: 0, write: 0, other: 0 });
+    assert.equal(item.usage.contextTokens, 0);
+    detail = store.getDetail('run-live');
+    assert.equal(detail.run.liveActivity, null);
+    assert.deepEqual(detail.run.toolBreakdown, { read: 0, write: 0, other: 0 });
+    assert.equal(detail.run.usage.contextTokens, 0);
+
+    // 重启加载兼容旧 index（缺省字段补齐）
+    const reloaded = new RunStore(dir);
+    const reloadedItem = reloaded.getListItem('run-live');
+    assert.equal(reloadedItem.liveActivity, null);
+    assert.deepEqual(reloadedItem.toolBreakdown, { read: 0, write: 0, other: 0 });
+    assert.equal(reloadedItem.usage.contextTokens, 0);
+  });
+});
+
+test('formatRunningWaitLine: 输出工具拆分、ctx、writing_tool_args、last_activity 与 recent', () => {
+  const now = 1_000_000;
+  const run = {
+    status: 'running',
+    startedAt: now - 18_000,
+    toolCount: 18,
+    toolBreakdown: { read: 16, write: 2, other: 0 },
+    usage: { contextTokens: 48200 },
+    liveActivity: {
+      phase: 'writing_tool_args',
+      toolName: 'write',
+      target: 'comicPageEngine.ts',
+      argBytes: 12698,
+      lastActivityAt: now - 2_000,
+    },
+    events: [
+      { kind: 'tool', title: 'read', target: 'a.ts' },
+      { kind: 'tool', title: 'grep', target: 'foo' },
+      { kind: 'tool', title: 'write', target: 'b.ts' },
+      { kind: 'text', text: 'ignored' },
+    ],
+  };
+  const line = formatRunningWaitLine('job_1', run, now);
+  assert.equal(
+    line,
+    '[job_1] still running (18s, tools=18 (read:16, write:2), ctx=48.2K, phase=writing_tool_args(write comicPageEngine.ts, 12.4KB), last_activity=2s ago, recent=[read a.ts, grep foo, write b.ts])'
+  );
+});
+
+test('formatRunningWaitLine: tools=0、running_tool、thinking 与无 target 省略', () => {
+  const now = 1_000_000;
+  const base = {
+    status: 'running',
+    startedAt: now - 5000,
+    toolCount: 0,
+    toolBreakdown: { read: 0, write: 0, other: 0 },
+    usage: { contextTokens: 0 },
+    events: [],
+  };
+  assert.equal(
+    formatRunningWaitLine(
+      'job_0',
+      {
+        ...base,
+        liveActivity: {
+          phase: 'thinking',
+          toolName: null,
+          target: '',
+          argBytes: 0,
+          lastActivityAt: now - 1000,
+        },
+      },
+      now
+    ),
+    '[job_0] still running (5s, tools=0, phase=thinking, last_activity=1s ago)'
+  );
+  assert.equal(
+    formatRunningWaitLine(
+      'job_2',
+      {
+        ...base,
+        toolCount: 3,
+        toolBreakdown: { read: 0, write: 0, other: 3 },
+        liveActivity: {
+          phase: 'running_tool',
+          toolName: 'bash',
+          target: 'npm test',
+          argBytes: 0,
+          lastActivityAt: now,
+        },
+      },
+      now
+    ),
+    '[job_2] still running (5s, tools=3 (other:3), phase=running_tool(bash npm test), last_activity=0s ago)'
+  );
+  assert.equal(
+    formatRunningWaitLine(
+      'job_3',
+      {
+        ...base,
+        liveActivity: {
+          phase: 'writing_tool_args',
+          toolName: 'write',
+          target: '',
+          argBytes: 2048,
+          lastActivityAt: now,
+        },
+      },
+      now
+    ),
+    '[job_3] still running (5s, tools=0, phase=writing_tool_args(write, 2.0KB), last_activity=0s ago)'
+  );
+});
+
+test('RunStore + createOmpEventProcessor: 带 callId tool 串联 generating→running→done 原地合并', async () => {
+  await withTempRunStore(async (dir) => {
+    const store = new RunStore(dir);
+    store.create({ id: 'run-e2e', task: 'tool e2e', status: 'running' });
+
+    const events = [];
+    const proc = createOmpEventProcessor({
+      model: 'prov/model',
+      onEvent: (ev) => events.push(ev),
+    });
+    const drain = () => {
+      for (const ev of events.splice(0)) store.appendEvent('run-e2e', ev);
+    };
+    const toolEvents = () => store.getDetail('run-e2e').events.filter((e) => e.kind === 'tool');
+    const statuses = [];
+
+    // toolcall_start 仅知道 id，名称还是 'tool' 占位
+    proc.handleJsonEvent({
+      type: 'message_update',
+      assistantMessageEvent: {
+        type: 'toolcall_start',
+        contentIndex: 0,
+        toolCall: { id: 'call-1', arguments: '' },
+      },
+    });
+    drain();
+    statuses.push(toolEvents()[0]?.status);
+    assert.equal(toolEvents().length, 1);
+    assert.equal(toolEvents()[0].callId, 'call-1');
+    assert.equal(toolEvents()[0].title, 'tool');
+    assert.equal(toolEvents()[0].status, 'generating');
+
+    // toolcall_delta 补全 name 与 args（节流窗口内不会发新 generating 事件）
+    proc.handleJsonEvent({
+      type: 'message_update',
+      assistantMessageEvent: {
+        type: 'toolcall_delta',
+        contentIndex: 0,
+        delta: '{"path":"src/a.ts"}',
+        partial: {
+          content: [{ type: 'toolCall', id: 'call-1', name: 'read', arguments: '{"path":"src/a.ts"}' }],
+        },
+      },
+    });
+    drain();
+    statuses.push(toolEvents()[0]?.status);
+    assert.equal(toolEvents().length, 1);
+
+    // tool_execution_start：emitToolEvent 发 running + target，占位 'tool' 被 'read' 覆盖
+    proc.handleJsonEvent({
+      type: 'tool_execution_start',
+      toolCallId: 'call-1',
+      toolName: 'read',
+      args: { path: 'src/a.ts' },
+    });
+    drain();
+    statuses.push(toolEvents()[0]?.status);
+    assert.equal(toolEvents().length, 1);
+    assert.equal(toolEvents()[0].status, 'running');
+    assert.equal(toolEvents()[0].title, 'read');
+    assert.equal(toolEvents()[0].target, 'src/a.ts');
+
+    // tool_execution_end：tool_result 原地收尾
+    proc.handleJsonEvent({
+      type: 'tool_execution_end',
+      toolCallId: 'call-1',
+      toolName: 'read',
+      result: { content: [{ type: 'text', text: 'ok' }] },
+    });
+    drain();
+    statuses.push(toolEvents()[0]?.status);
+    assert.equal(toolEvents().length, 1);
+    assert.equal(toolEvents()[0].status, 'done');
+    assert.equal(toolEvents()[0].title, 'read');
+    assert.equal(toolEvents()[0].target, 'src/a.ts');
+    assert.equal(toolEvents()[0].result, 'ok');
+    assert.deepEqual(statuses, ['generating', 'generating', 'running', 'done']);
+  });
+});
+
+test('RunStore + createOmpEventProcessor: 匿名 tool 与晚补 callId 原地合并', async () => {
+  await withTempRunStore(async (dir) => {
+    const store = new RunStore(dir);
+    store.create({ id: 'run-anon', task: 'anon tool', status: 'running' });
+    store.create({ id: 'run-late', task: 'late callId tool', status: 'running' });
+
+    // 场景 A：全程匿名（无 callId）
+    {
+      const events = [];
+      const proc = createOmpEventProcessor({
+        model: 'prov/model',
+        onEvent: (ev) => events.push(ev),
+      });
+      const drain = () => {
+        for (const ev of events.splice(0)) store.appendEvent('run-anon', ev);
+      };
+      const toolEvents = () => store.getDetail('run-anon').events.filter((e) => e.kind === 'tool');
+      const statuses = [];
+
+      proc.handleJsonEvent({
+        type: 'message_update',
+        assistantMessageEvent: {
+          type: 'toolcall_start',
+          contentIndex: 0,
+          toolCall: { arguments: '' },
+        },
+      });
+      drain();
+      statuses.push(toolEvents()[0]?.status);
+      assert.equal(toolEvents().length, 1);
+      assert.equal(toolEvents()[0].title, 'tool');
+      assert.equal(toolEvents()[0].status, 'generating');
+
+      proc.handleJsonEvent({
+        type: 'tool_execution_start',
+        toolName: 'bash',
+        args: { command: 'npm test' },
+      });
+      drain();
+      statuses.push(toolEvents()[0]?.status);
+      assert.equal(toolEvents().length, 1);
+      assert.equal(toolEvents()[0].status, 'running');
+      assert.equal(toolEvents()[0].title, 'bash');
+      assert.equal(toolEvents()[0].target, 'npm test');
+
+      proc.handleJsonEvent({
+        type: 'tool_execution_end',
+        toolName: 'bash',
+        result: { content: [{ type: 'text', text: 'pass' }] },
+      });
+      drain();
+      statuses.push(toolEvents()[0]?.status);
+      assert.equal(toolEvents().length, 1);
+      assert.equal(toolEvents()[0].status, 'done');
+      assert.equal(toolEvents()[0].title, 'bash');
+      assert.equal(toolEvents()[0].target, 'npm test');
+      assert.deepEqual(statuses, ['generating', 'running', 'done']);
+    }
+
+    // 场景 B：generating 匿名，tool_execution_start 才带 callId（晚补）
+    {
+      const events = [];
+      const proc = createOmpEventProcessor({
+        model: 'prov/model',
+        onEvent: (ev) => events.push(ev),
+      });
+      const drain = () => {
+        for (const ev of events.splice(0)) store.appendEvent('run-late', ev);
+      };
+      const toolEvents = () => store.getDetail('run-late').events.filter((e) => e.kind === 'tool');
+      const statuses = [];
+
+      proc.handleJsonEvent({
+        type: 'message_update',
+        assistantMessageEvent: {
+          type: 'toolcall_start',
+          contentIndex: 0,
+          toolCall: { arguments: '' },
+        },
+      });
+      drain();
+      statuses.push(toolEvents()[0]?.status);
+      assert.equal(toolEvents().length, 1);
+      assert.equal(toolEvents()[0].title, 'tool');
+      assert.equal(toolEvents()[0].status, 'generating');
+
+      proc.handleJsonEvent({
+        type: 'message_update',
+        assistantMessageEvent: {
+          type: 'toolcall_delta',
+          contentIndex: 0,
+          delta: '{"path":"src/late.ts"}',
+          partial: {
+            content: [{ type: 'toolCall', id: 'late-1', name: 'read', arguments: '{"path":"src/late.ts"}' }],
+          },
+        },
+      });
+      drain();
+      statuses.push(toolEvents()[0]?.status);
+      assert.equal(toolEvents().length, 1);
+
+      proc.handleJsonEvent({
+        type: 'tool_execution_start',
+        toolCallId: 'late-1',
+        toolName: 'read',
+        args: { path: 'src/late.ts' },
+      });
+      drain();
+      statuses.push(toolEvents()[0]?.status);
+      assert.equal(toolEvents().length, 1);
+      assert.equal(toolEvents()[0].callId, 'late-1');
+      assert.equal(toolEvents()[0].status, 'running');
+      assert.equal(toolEvents()[0].title, 'read');
+      assert.equal(toolEvents()[0].target, 'src/late.ts');
+
+      proc.handleJsonEvent({
+        type: 'tool_execution_end',
+        toolCallId: 'late-1',
+        toolName: 'read',
+        result: { content: [{ type: 'text', text: 'done' }] },
+      });
+      drain();
+      statuses.push(toolEvents()[0]?.status);
+      assert.equal(toolEvents().length, 1);
+      assert.equal(toolEvents()[0].status, 'done');
+      assert.equal(toolEvents()[0].title, 'read');
+      assert.equal(toolEvents()[0].target, 'src/late.ts');
+      assert.deepEqual(statuses, ['generating', 'generating', 'running', 'done']);
+    }
+  });
+});
+
+test('RunStore + createOmpEventProcessor: toolcall_delta argPreview 随流更新并在 done/error 后清理', async () => {
+  await withTempRunStore(async (dir) => {
+    const store = new RunStore(dir);
+    store.create({ id: 'run-preview', task: 'preview task', status: 'running' });
+    store.create({ id: 'run-preview-err', task: 'preview error task', status: 'running' });
+
+    const events = [];
+    const proc = createOmpEventProcessor({
+      model: 'prov/model',
+      onEvent: (ev) => events.push(ev),
+    });
+    const drain = () => {
+      for (const ev of events.splice(0)) store.appendEvent('run-preview', ev);
+    };
+    const toolEvents = () => store.getDetail('run-preview').events.filter((e) => e.kind === 'tool');
+    const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+    proc.handleJsonEvent({
+      type: 'message_update',
+      assistantMessageEvent: {
+        type: 'toolcall_start',
+        contentIndex: 0,
+        toolCall: { id: 'call-preview', name: 'bash', arguments: '' },
+      },
+    });
+    drain();
+    assert.equal(toolEvents().length, 1);
+    assert.equal(toolEvents()[0].status, 'generating');
+    assert.equal('argPreview' in toolEvents()[0], false);
+
+    await sleep(650);
+    proc.handleJsonEvent({
+      type: 'message_update',
+      assistantMessageEvent: {
+        type: 'toolcall_delta',
+        contentIndex: 0,
+        delta: '{"command":"echo first',
+      },
+    });
+    drain();
+    assert.equal(toolEvents().length, 1);
+    assert.equal(toolEvents()[0].status, 'generating');
+    assert.equal(toolEvents()[0].argPreview, 'echo first');
+
+    await sleep(650);
+    proc.handleJsonEvent({
+      type: 'message_update',
+      assistantMessageEvent: {
+        type: 'toolcall_delta',
+        contentIndex: 0,
+        delta: '\\necho second',
+      },
+    });
+    drain();
+    assert.equal(toolEvents().length, 1);
+    assert.equal(toolEvents()[0].status, 'generating');
+    assert.equal(toolEvents()[0].argPreview, 'echo first\necho second');
+
+    // 进入 running 仍保留草稿，tool_execution_end 合并结果后清理
+    proc.handleJsonEvent({
+      type: 'tool_execution_start',
+      toolCallId: 'call-preview',
+      toolName: 'bash',
+      args: { command: 'echo first\necho second' },
+    });
+    drain();
+    assert.equal(toolEvents().length, 1);
+    assert.equal(toolEvents()[0].status, 'running');
+    assert.equal(toolEvents()[0].argPreview, 'echo first\necho second');
+
+    proc.handleJsonEvent({
+      type: 'tool_execution_end',
+      toolCallId: 'call-preview',
+      toolName: 'bash',
+      result: { content: [{ type: 'text', text: 'ok' }] },
+    });
+    drain();
+    const finished = toolEvents();
+    assert.equal(finished.length, 1);
+    assert.equal(finished[0].status, 'done');
+    assert.equal('argPreview' in finished[0], false);
+
+    // 落盘历史不残留临时 argPreview
+    store.flushEvents('run-preview');
+    const persisted = JSON.parse(readFileSync(path.join(store.dir, 'run-preview.json'), 'utf8'));
+    const persistedTool = persisted.find((e) => e.kind === 'tool');
+    assert.equal(persistedTool.status, 'done');
+    assert.equal('argPreview' in persistedTool, false);
+
+    // 直接 appendEvent：generating 更新预览，空预览不覆盖，error 清理
+    store.appendEvent('run-preview-err', {
+      kind: 'tool',
+      callId: 'call-err',
+      title: 'bash',
+      status: 'generating',
+      argPreview: 'rm -rf tmp',
+    });
+    let errTool = store.getDetail('run-preview-err').events.filter((e) => e.kind === 'tool');
+    assert.equal(errTool.length, 1);
+    assert.equal(errTool[0].argPreview, 'rm -rf tmp');
+
+    store.appendEvent('run-preview-err', {
+      kind: 'tool',
+      callId: 'call-err',
+      title: 'bash',
+      status: 'generating',
+      argPreview: '',
+    });
+    errTool = store.getDetail('run-preview-err').events.filter((e) => e.kind === 'tool');
+    assert.equal(errTool[0].argPreview, 'rm -rf tmp');
+
+    store.appendEvent('run-preview-err', {
+      kind: 'tool',
+      callId: 'call-err',
+      title: 'bash',
+      status: 'error',
+    });
+    errTool = store.getDetail('run-preview-err').events.filter((e) => e.kind === 'tool');
+    assert.equal(errTool.length, 1);
+    assert.equal('argPreview' in errTool[0], false);
   });
 });

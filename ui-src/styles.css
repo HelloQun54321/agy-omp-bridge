@@ -70,6 +70,15 @@
   --radius: 9px;
   --radius-lg: 14px;
   --ease: 0.16s ease;
+  --dur: 150ms;
+  --ease-curve: cubic-bezier(0.2, 0.7, 0.2, 1);
+  --out: cubic-bezier(0.16, 1, 0.3, 1);
+  --leave-pop: 120ms;
+
+  /* Motion/typography aliases over the existing warm palette */
+  --text: var(--fg-primary);
+  --text-dim: var(--fg-muted);
+  --mono: var(--font-mono);
 
   accent-color: var(--accent);
 }
@@ -644,10 +653,10 @@ html, body {
 }
 
 .status-dot.is-running {
-  background: #ffdca6;
+  background: color-mix(in srgb, var(--accent) 78%, white 22%);
   opacity: 1;
-  box-shadow: 0 0 6px rgba(255, 162, 62, 0.85), 0 0 0 3px var(--accent-soft);
-  animation: omp-pulse 1.6s ease-in-out infinite;
+  box-shadow: 0 0 6px color-mix(in srgb, var(--accent) 85%, transparent);
+  animation: tern-pulse 1.6s ease-in-out infinite, tern-run-breathe 2s var(--ease-curve) 0.4s infinite;
 }
 
 .status-dot.is-queued { background: var(--warn); opacity: 1; }
@@ -657,10 +666,6 @@ html, body {
 .status-dot.is-idle_timeout,
 .status-dot.is-startup_timeout { background: var(--err); opacity: 1; }
 
-@keyframes omp-pulse {
-  0%, 100% { opacity: 1; transform: scale(1); }
-  50% { opacity: 0.45; transform: scale(0.85); }
-}
 
 .empty-state {
   padding: 72px 16px;
@@ -1015,13 +1020,8 @@ html, body {
   margin-left: 3px;
   vertical-align: -2px;
   border-radius: 1.5px;
-  background: rgba(244, 239, 230, 0.72);
-  animation: omp-caret-blink 0.95s steps(2, start) infinite;
-}
-
-@keyframes omp-caret-blink {
-  0%, 100% { opacity: 0.82; }
-  50% { opacity: 0.12; }
+  background: var(--accent);
+  animation: tern-caret-blink 1s steps(1) infinite;
 }
 
 .assistant-telemetry {
@@ -1035,6 +1035,12 @@ html, body {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.assistant-telemetry .telemetry-tip {
+  cursor: help;
+  text-decoration: underline dotted rgba(244, 239, 230, 0.24);
+  text-underline-offset: 2px;
 }
 
 /* ---------- Stage group (collapsible, borderless) ---------- */
@@ -1079,25 +1085,6 @@ html, body {
   text-overflow: ellipsis;
 }
 
-.step-group.is-live .step-group-title {
-  color: var(--fg-primary);
-  background: linear-gradient(
-    100deg,
-    rgba(244, 239, 230, 0.55) 0%,
-    rgba(255, 255, 255, 0.98) 42%,
-    rgba(244, 239, 230, 0.55) 78%
-  );
-  background-size: 220% 100%;
-  -webkit-background-clip: text;
-  background-clip: text;
-  -webkit-text-fill-color: transparent;
-  animation: step-shimmer 2.2s linear infinite;
-}
-
-@keyframes step-shimmer {
-  0% { background-position: 120% 0; }
-  100% { background-position: -120% 0; }
-}
 
 .step-caret {
   display: inline-flex;
@@ -1291,8 +1278,8 @@ html, body {
   margin-left: 3px;
   vertical-align: -1px;
   border-radius: 1.5px;
-  background: rgba(244, 239, 230, 0.6);
-  animation: omp-caret-blink 0.95s steps(2, start) infinite;
+  background: var(--accent);
+  animation: tern-caret-blink 1s steps(1) infinite;
 }
 
 /* ---------- Tool call row ---------- */
@@ -1380,8 +1367,10 @@ html, body {
   color: var(--fg-tertiary);
 }
 
-.msg-tool.is-running .tool-verb { color: var(--fg-primary); }
-.msg-tool.is-running .tool-marker::after {
+.msg-tool.is-running .tool-verb,
+.msg-tool.is-generating .tool-verb { color: var(--fg-primary); }
+.msg-tool.is-running .tool-marker::after,
+.msg-tool.is-generating .tool-marker::after {
   content: "";
   position: absolute;
   left: -2px;
@@ -1389,14 +1378,9 @@ html, body {
   width: 6px;
   height: 6px;
   border-radius: 999px;
-  background: var(--warn);
-  box-shadow: 0 0 6px color-mix(in srgb, var(--warn) 75%, transparent);
-  animation: amber-breathe 1.2s ease-in-out infinite;
-}
-
-@keyframes amber-breathe {
-  0%, 100% { opacity: 1; transform: scale(1); }
-  50% { opacity: 0.35; transform: scale(0.72); }
+  background: var(--accent);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--accent) 75%, transparent);
+  animation: tern-run-breathe 2s var(--ease-curve) 0.4s infinite;
 }
 
 .tool-state {
@@ -1406,6 +1390,14 @@ html, body {
 }
 .tool-state.is-err { color: var(--err); }
 .tool-state.tool-running { color: var(--fg-tertiary); }
+.tool-state.tool-generating {
+  color: var(--fg-muted);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.01em;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
 
 .msg-tool.is-error .tool-row { color: var(--err); }
 .msg-tool.is-error .tool-target { color: color-mix(in srgb, var(--err) 78%, var(--fg-tertiary)); }
@@ -1809,12 +1801,7 @@ html, body {
   border-radius: 999px;
   background: var(--accent);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 16%, transparent);
-  animation: btw-pulse 1.3s ease-in-out infinite;
-}
-
-@keyframes btw-pulse {
-  0%, 100% { opacity: 0.95; transform: scale(1); }
-  50% { opacity: 0.35; transform: scale(0.82); }
+  animation: tern-pulse 1.3s ease-in-out infinite, tern-run-breathe 2s var(--ease-curve) 0.4s infinite;
 }
 
 .btw-action-btn {
@@ -1834,12 +1821,14 @@ html, body {
   cursor: pointer;
   flex-shrink: 0;
   opacity: 0;
-  transition: opacity var(--ease), background-color var(--ease), color var(--ease);
+  transition: opacity 0.1s ease 0.3s, background-color var(--dur) var(--ease-curve), color var(--dur) var(--ease-curve);
 }
 
 .btw-block:hover .btw-action-btn,
+.btw-block:focus-within .btw-action-btn,
 .btw-action-btn:focus-visible {
-  opacity: 0.85;
+  opacity: 1;
+  transition: opacity 0.18s var(--out) 0s, background-color var(--dur) var(--ease-curve), color var(--dur) var(--ease-curve);
 }
 
 .btw-action-btn:hover {
@@ -1895,8 +1884,8 @@ html, body {
   margin-left: 3px;
   vertical-align: -2px;
   border-radius: 1.5px;
-  background: rgba(244, 239, 230, 0.72);
-  animation: omp-caret-blink 0.95s steps(2, start) infinite;
+  background: var(--accent);
+  animation: tern-caret-blink 1s steps(1) infinite;
 }
 
 .btw-thinking {
@@ -1988,7 +1977,7 @@ html, body {
 
 .work-spinner {
   color: var(--accent);
-  animation: work-spin 2.4s linear infinite;
+  animation: work-spin 0.95s linear infinite;
 }
 
 @keyframes work-spin {
@@ -1997,6 +1986,8 @@ html, body {
 }
 
 .composer-card {
+  position: relative;
+  overflow: hidden;
   display: flex;
   flex-direction: column;
   background: var(--glass);
@@ -2052,7 +2043,8 @@ html, body {
 
 .composer-tools-right { margin-left: auto; }
 
-.btw-toggle {
+.btw-toggle,
+.btw-toggle-btn {
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -2072,12 +2064,14 @@ html, body {
   transition: background-color var(--ease), color var(--ease), border-color var(--ease);
 }
 
-.btw-toggle:hover {
+.btw-toggle:hover,
+.btw-toggle-btn:hover {
   background: rgba(255, 255, 255, 0.09);
   color: var(--fg-primary);
 }
 
-.btw-toggle[aria-pressed="true"] {
+.btw-toggle[aria-pressed="true"],
+.btw-toggle-btn[aria-pressed="true"] {
   background: var(--accent-soft);
   border-color: var(--accent-border);
   color: var(--accent);
@@ -2227,12 +2221,12 @@ html, body {
   color: var(--accent-fg);
   cursor: pointer;
   flex-shrink: 0;
-  transition: background-color var(--ease), opacity var(--ease), transform 0.1s ease;
+  transition: background-color var(--ease), opacity var(--ease), transform 0.1s var(--out);
 }
 
 .send-circle-sm { width: 28px; height: 28px; }
 .send-circle-btn:hover:not([disabled]) { background: var(--accent-hover); }
-.send-circle-btn:active:not([disabled]) { transform: scale(0.94); }
+.send-circle-btn:active:not([disabled]) { transform: scale(0.97); }
 .send-circle-btn[disabled] {
   background: rgba(255, 255, 255, 0.1);
   color: var(--fg-tertiary);
@@ -2255,11 +2249,11 @@ html, body {
   line-height: 1;
   cursor: pointer;
   flex-shrink: 0;
-  transition: background-color var(--ease), transform 0.1s ease;
+  transition: background-color var(--ease), transform 0.1s var(--out);
 }
 
 .stop-circle-btn:hover { background: #ffffff; }
-.stop-circle-btn:active { transform: scale(0.94); }
+.stop-circle-btn:active { transform: scale(0.97); }
 
 /* =====================================================================
    TAB 2 — Settings (same glass vocabulary)
@@ -2996,6 +2990,321 @@ details[open] > summary > .disclosure-caret { transform: rotate(90deg); }
   flex-shrink: 0;
 }
 
+/* =====================================================================
+   Tern motion layer — theme-driven rhythm, shimmer, folds & live states
+   ===================================================================== */
+
+/* Interaction rhythm: instant response on hover, eased on leave.
+   Press-scale applies to buttons only; rows/cards never scale. */
+:is(.icon-btn, .icon-text-btn, .nav-tab, .send-circle-btn, .stop-circle-btn, .btw-toggle, .btw-toggle-btn, .step-fold-pill, .tern-fold-head, .agent-row) {
+  transition-duration: var(--dur);
+  transition-timing-function: var(--ease-curve);
+}
+
+:is(.icon-btn:hover:not([disabled]), .icon-text-btn:hover:not([disabled]), .nav-tab:hover, .send-circle-btn:hover:not([disabled]), .stop-circle-btn:hover, .btw-toggle:hover, .btw-toggle-btn:hover, .step-fold-pill:hover, .tern-fold-head:hover, .agent-row:hover) {
+  transition-duration: 0s;
+}
+
+:is(.icon-btn, .icon-text-btn, .nav-tab, .send-circle-btn, .stop-circle-btn, .btw-toggle, .btw-toggle-btn, .btw-action-btn, .step-fold-pill):active:not(:disabled) {
+  transform: scale(0.97);
+  transition: transform 0.1s var(--out);
+}
+
+/* 8-stop cosine shimmer (theme text ramp) */
+@keyframes tern-shimmer {
+  from { background-position: 100% 0; }
+  to { background-position: 0% 0; }
+}
+
+.work-text.is-shimmer,
+.step-group.is-live .step-group-title,
+.thinking-head-label.is-live {
+  color: var(--text-dim);
+  background-image: linear-gradient(
+    90deg,
+    var(--text-dim) 0%,
+    color-mix(in srgb, var(--text-dim) 62%, var(--text)) 14%,
+    color-mix(in srgb, var(--text-dim) 24%, var(--text)) 29%,
+    var(--text) 43%,
+    color-mix(in srgb, var(--text-dim) 24%, var(--text)) 57%,
+    color-mix(in srgb, var(--text-dim) 62%, var(--text)) 71%,
+    color-mix(in srgb, var(--text-dim) 88%, var(--text)) 86%,
+    var(--text-dim) 100%
+  );
+  background-size: 220% 100%;
+  background-repeat: no-repeat;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  animation: tern-shimmer 2s linear infinite;
+}
+
+/* Live work line: grid-rows reveal */
+.work-line-wrap {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  visibility: hidden;
+  margin-bottom: -7px;
+  transition: grid-template-rows 0.28s var(--out), opacity 0.2s var(--ease-curve), margin-bottom 0.28s var(--out), visibility 0s linear 0.28s;
+}
+
+.work-line-inner {
+  overflow: hidden;
+  min-height: 0;
+}
+
+.work-line-wrap.is-open {
+  grid-template-rows: 1fr;
+  opacity: 1;
+  visibility: visible;
+  margin-bottom: 0;
+  transition-delay: 0s;
+}
+
+/* Composer: top running comet + btw focus ring */
+.composer-card::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 24%;
+  height: 1.5px;
+  pointer-events: none;
+  opacity: 0;
+  background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--accent) 85%, white 15%), transparent);
+  transition: opacity 0.25s var(--ease-curve);
+}
+
+.composer-card.is-running::before {
+  opacity: 1;
+  animation: tern-comet 2.2s var(--ease-curve) infinite;
+}
+
+.composer-card.is-btw {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent), 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent);
+  transition: box-shadow 0.15s var(--ease-curve), border-color 0.15s var(--ease-curve);
+}
+
+@keyframes tern-comet {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(420%); }
+}
+
+/* Entrance blur-fade (new segments/messages only, no travel) */
+@keyframes tern-arrive {
+  from { opacity: 0; filter: blur(3px); }
+  to { opacity: 1; filter: blur(0); }
+}
+
+.is-arriving {
+  animation: tern-arrive 0.28s var(--out) backwards;
+}
+
+/* Opacity-only pulse + accent breathe ring */
+@keyframes tern-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.42; }
+}
+
+@keyframes tern-run-breathe {
+  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 48%, transparent); }
+  100% { box-shadow: 0 0 0 6px transparent; }
+}
+
+/* Crisp streaming caret */
+@keyframes tern-caret-blink {
+  0%, 49% { opacity: 0.88; }
+  50%, 100% { opacity: 0; }
+}
+
+/* Tool completion check pop */
+@keyframes tern-check-pop {
+  from { opacity: 0; transform: scale(0.55); }
+  to { opacity: 1; transform: scale(1); }
+}
+
+.tool-check,
+.tool-state.is-done {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  animation: tern-check-pop 0.24s var(--out) both;
+}
+
+/* Generic grid-rows fold */
+.tern-fold-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  user-select: none;
+  list-style: none;
+}
+
+.tern-fold-head::-webkit-details-marker { display: none; }
+
+.tern-chevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: transform 0.26s var(--out);
+}
+
+.tern-fold.is-open > .tern-fold-head .tern-chevron,
+.tern-fold[open] > .tern-fold-head .tern-chevron {
+  transform: rotate(90deg);
+}
+
+.tern-fold-body-wrap {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  visibility: hidden;
+  transition: grid-template-rows 0.28s var(--out), opacity 0.2s var(--ease-curve), margin-top 0.28s var(--out), visibility 0s linear 0.28s;
+}
+
+.tern-fold.is-open > .tern-fold-body-wrap {
+  grid-template-rows: 1fr;
+  opacity: 1;
+  visibility: visible;
+  transition-delay: 0s;
+}
+
+.tern-fold-body-inner {
+  overflow: hidden;
+  min-height: 0;
+}
+
+.msg-thinking.tern-fold,
+.tool-card.tern-fold,
+.step-group.tern-fold,
+.btw-block.tern-fold,
+.diff-extra.tern-fold,
+.tool-card,
+.diff-extra {
+  min-width: 0;
+}
+
+/* Tool streaming preview */
+.tool-stream-preview {
+  max-height: 148px;
+  overflow: hidden;
+  margin: 4px 0 2px;
+  padding: 7px 10px;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.032);
+  color: rgba(244, 239, 230, 0.78);
+  font-family: var(--mono);
+  font-size: 11.5px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+
+.tool-stream-preview.is-streaming::after {
+  content: "";
+  display: inline-block;
+  width: 5px;
+  height: 11px;
+  margin-left: 3px;
+  vertical-align: -1px;
+  border-radius: 1.5px;
+  background: var(--accent);
+  animation: tern-caret-blink 1s steps(1) infinite;
+}
+
+/* Compact long-step summary pill */
+.step-fold-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-dim);
+  font-family: var(--mono);
+  font-size: 11.5px;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.step-fold-pill:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.step-fold-icons {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: inherit;
+}
+
+.step-fold-icons > * {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 13px;
+  height: 13px;
+  opacity: 0.72;
+}
+
+.step-fold-count {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: inherit;
+  font-variant-numeric: tabular-nums;
+}
+
+/* View & picker entrances */
+@keyframes tern-sc-in {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: none; }
+}
+
+@keyframes tern-pk-rise {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: none; }
+}
+
+.view-enter {
+  animation: tern-sc-in 0.26s var(--out) backwards;
+}
+
+.picker-panel.is-open {
+  animation: tern-pk-rise 0.2s var(--out) backwards;
+}
+
+/* Soft scroll-edge fades */
+.detail-messages.has-fade-top {
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 24px, #000 100%);
+  mask-image: linear-gradient(to bottom, transparent 0, #000 24px, #000 100%);
+}
+
+.detail-messages.has-fade-bottom {
+  -webkit-mask-image: linear-gradient(to bottom, #000 0, #000 calc(100% - 24px), transparent 100%);
+  mask-image: linear-gradient(to bottom, #000 0, #000 calc(100% - 24px), transparent 100%);
+}
+
+.detail-messages.has-fade-top.has-fade-bottom {
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 24px, #000 calc(100% - 24px), transparent 100%);
+  mask-image: linear-gradient(to bottom, transparent 0, #000 24px, #000 calc(100% - 24px), transparent 100%);
+}
+
 /* Narrow side pane */
 @media (max-width: 420px) {
   :root { --gutter: 12px; }
@@ -3012,14 +3321,45 @@ details[open] > summary > .disclosure-caret { transform: rotate(90deg); }
 
 @media (prefers-reduced-motion: reduce) {
   .status-dot.is-running,
-  .step-group.is-live .step-group-title,
-  .work-spinner,
-  .msg-tool.is-running .tool-marker::after,
-  .msg-assistant.is-streaming > .assistant-body > :last-child::after,
-  .msg-thinking-body.is-streaming::after,
   .btw-pulse,
+  .work-text.is-shimmer,
+  .step-group.is-live .step-group-title,
+  .thinking-head-label.is-live,
+  .work-spinner,
+  .composer-card.is-running::before,
+  .is-arriving,
+  .msg-tool.is-running .tool-marker::after,
+  .msg-tool.is-generating .tool-marker::after,
+  .msg-assistant.is-streaming > .assistant-body > :last-child::after,
+  .msg-assistant.is-streaming > .assistant-body:empty::after,
+  .msg-thinking-body.is-streaming::after,
   .btw-answer.is-streaming > :last-child::after,
-  .btw-answer.is-streaming:empty::after {
-    animation: none;
+  .btw-answer.is-streaming:empty::after,
+  .tool-stream-preview.is-streaming::after,
+  .tool-check,
+  .tool-state.is-done,
+  .view-enter,
+  .picker-panel.is-open {
+    animation: none !important;
+  }
+
+  .work-text.is-shimmer,
+  .step-group.is-live .step-group-title,
+  .thinking-head-label.is-live {
+    background-image: none !important;
+    -webkit-text-fill-color: currentColor !important;
+    color: var(--text-dim) !important;
+  }
+
+  .composer-card.is-running::before {
+    opacity: 0 !important;
+  }
+
+  .btw-action-btn,
+  .work-line-wrap,
+  .tern-fold-body-wrap,
+  .tern-chevron,
+  .composer-card.is-btw {
+    transition: none !important;
   }
 }
